@@ -830,16 +830,19 @@ class PredictionPoweredActiveTesting(ActiveEvaluationMethod):
             if state["subgroup_counts"][group] == 0:
                 subgroup_risks[group] = None
                 continue
-            size = state["subgroup_sizes"][group]
             group_mask = np.array([i in indices for i in selected], dtype=bool)
-            # Subgroup controls must be centered at their own
-            # subgroup means for the indicator-weighted LURE sum to be unbiased.
+            # Subgroup controls are centered at their own subgroup means, so the
+            # control term estimates zero within the group.
             centered_losses_g = observed_losses[group_mask] - lambda_ * (
                 state["proxy_losses"][selected[group_mask]] - state["proxy_group_means"][group]
             )
-            # subgroup LURE means
+            # Self-normalised (Hajek) LURE mean over the group's acquired members, as in
+            # KossenActiveTesting.estimate: divide by the summed LURE weights rather than
+            # by n * N_g / N, which removes the variance from the random group count at
+            # the cost of an O(1/n) bias.
+            group_weights = lure_weights[group_mask]
             subgroup_risks[group] = float(
-                N * np.dot(lure_weights[group_mask], centered_losses_g) / (n * size)
+                np.dot(group_weights, centered_losses_g) / np.sum(group_weights)
             )
 
         # CI computation

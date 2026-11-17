@@ -367,6 +367,39 @@ def test_ppat_leaves_subgroups_without_labels_undefined():
     assert estimate.subgroup_n_labels == {"seen": 1, "unseen": 0}
 
 
+def test_ppat_subgroup_estimate_is_self_normalised_by_the_lure_weights():
+    # Points 0-3 share one loss and one proxy loss, so their centered control is zero
+    # and a self-normalised group mean returns that loss after any number of labels.
+    logits = torch.tensor([[2.0, 0.0], [0.0, 2.0]] * 2 + [[0.0, 1.0], [1.0, 0.0]])
+    labels = torch.tensor([0, 1, 0, 1, 0, 1])
+    losses = F.cross_entropy(logits, labels, reduction="none").numpy()
+    N = len(labels)
+    method = PredictionPoweredActiveTesting(
+        num_classes=2,
+        proxy_losses=[0.5, 0.5, 0.5, 0.5, 0.9, 0.1],
+        lambda_value=0.4,
+        seed=3,
+        batch_size=1,
+    )
+    state = method.initialize(
+        Problem(
+            N,
+            N,
+            logits,
+            None,
+            nn.Identity(),
+            nn.CrossEntropyLoss(),
+            subgroup_indices={"constant": (0, 1, 2, 3), "other": (4, 5)},
+        )
+    )
+    while state["remaining_budget"]:
+        plan = method.acquire(state, [])
+        state = method.observe(state, plan, labels[plan.indices], losses[plan.indices])
+        estimate = method.estimate(state, [])
+        if state["subgroup_counts"]["constant"]:
+            assert estimate.subgroup_risks["constant"] == pytest.approx(float(losses[0]))
+
+
 @pytest.mark.parametrize("pool_size", [1, 7])
 def test_ppat_draws_the_last_remaining_item_with_probability_one(pool_size):
     logits = torch.randn(pool_size, 2, generator=torch.Generator().manual_seed(pool_size))

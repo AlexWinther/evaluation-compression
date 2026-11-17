@@ -111,6 +111,22 @@ def test_full_census_recovers_true_loss_for_every_overlapping_subgroup():
         assert estimate.subgroup_n_labels[group] == len(indices)
 
 
+def test_subgroup_estimate_is_self_normalised_by_the_lure_weights():
+    # Pool points 0 and 1 have the same loss, so a self-normalised group mean returns
+    # it exactly after any number of labels. Dividing by the known group size instead
+    # would let the estimate swing with how many labels land in the group.
+    groups = {"constant": (0, 1), **MARGINAL_GROUPS}
+    selected_order, estimates = run_prefixes(ATTRIBUTE_A, subgroup_indices=groups)
+    losses = nn.functional.cross_entropy(X_POOL, LABELS, reduction="none").numpy()
+    assert losses[0] == pytest.approx(losses[1])
+
+    for n_labels, estimate in enumerate(estimates[1:], start=1):
+        if {0, 1} & set(selected_order[:n_labels]):
+            assert estimate.subgroup_risks["constant"] == pytest.approx(float(losses[0]))
+        else:
+            assert estimate.subgroup_risks["constant"] is None
+
+
 def test_unseen_marginals_are_none_and_counts_include_each_membership():
     problem = Problem(
         N=N,

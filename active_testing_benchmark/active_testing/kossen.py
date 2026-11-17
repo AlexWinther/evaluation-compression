@@ -392,23 +392,27 @@ class KossenActiveTesting(ActiveEvaluationMethod):
         weighted_losses = weights * losses
         risk = float(np.sum(weighted_losses) / n)
 
-        # Apply the same LURE estimator to indicator-weighted losses for
-        # each group, then rescale by N/N_g. Leave groups without acquired labels
-        # undefined in the returned estimate.
+        # Group risks are self-normalised (Hajek) LURE means: the LURE-weighted loss
+        # sum over a group's acquired members divided by the sum of their LURE
+        # weights. Both sums estimate N_g / N times their target, so the ratio is a
+        # consistent group-risk estimate. Dividing by the known N_g instead
+        # (Horvitz-Thompson) is exactly unbiased, but then the random number of labels
+        # that land in the group adds variance proportional to the squared group
+        # risk, which made it worse than uniform sampling on glaucoma subgroups. The
+        # ratio has an O(1/n) bias in exchange (Sarndal et al., 1992, Sec. 5.7).
+        # Groups without acquired labels stay undefined.
         selected = state["selected_order"]
 
         subgroup_risks = {}
-        for group, size in state["subgroup_sizes"].items():
+        for group, members in state["subgroup_indices"].items():
             if state["subgroup_counts"][group] == 0:
                 subgroup_risks[group] = None
                 continue
 
-            group_total = sum(
-                weighted_losses[j]
-                for j, index in enumerate(selected)
-                if index in state["subgroup_indices"][group]
+            in_group = np.array([index in members for index in selected], dtype=bool)
+            subgroup_risks[group] = float(
+                np.sum(weighted_losses[in_group]) / np.sum(weights[in_group])
             )
-            subgroup_risks[group] = float(N * group_total / (n * size))
 
         return Estimate(
             risk=risk,

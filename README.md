@@ -224,6 +224,16 @@ for its RMS-residual proposal. Kossen and PPAT mix their proposals with 20 %
 uniform sampling (the minimum proposal probability of Kossen et al., 2021), and
 PPAT uses the fixed coefficient λ = 0.5.
 
+Kossen and PPAT estimate a subgroup's risk as the self-normalised LURE mean
+over the group's acquired members, that is, the weighted loss sum divided by
+the sum of the members' LURE weights. Dividing by the known group size instead
+is exactly unbiased, but the random number of labels that land in the group
+then adds variance in proportion to the squared group risk. This made both
+methods about twice as noisy as uniform sampling on glaucoma subgroups. The
+self-normalised mean has a small bias that vanishes as the number of labels
+grows. Subgroup results produced before this change used the group-size
+version.
+
 The PPAT proxy is chosen with `--proxy` and is the same for both surrogate
 conditions. `resnet_ensemble` (default) uses the argmax of the deep ensemble,
 `imagenet_probe` a logistic-regression probe on frozen ImageNet features. The
