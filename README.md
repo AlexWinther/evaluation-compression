@@ -216,7 +216,7 @@ All active methods share one surrogate ensemble of five members, chosen with
 
 | `--surrogate` | Members | Updated during acquisition |
 |---|---|---|
-| `forest` (default, cheap) | Five random forests on frozen ImageNet ResNet-18 features, each on its own bootstrap of the development split, without class weights, temperature-calibrated on the holdout | ASE refits them on the retraining schedule of Kossen et al. (2021): after 5, 10, 20, 30, 40, 100, 250, 400, ... labels |
+| `forest` (default, cheap) | Five random forests on frozen ImageNet ResNet-18 features, each on its own bootstrap of the development split, without class weights, temperature-calibrated on the holdout | ASE refits them on the retraining schedule of Kossen et al. (2021): after 5, 10, 20, 30, 40, 100, 250, 400, ... labels. With `--no-ase-refits` they stay fixed, as the thesis runs do |
 | `resnet_ensemble` (expensive) | Five fine-tuned ResNet-18s with the classifier's recipe and new seeds, early-stopped on validation loss and temperature-scaled on the holdout | Never, as in the large-scale experiments of Kossen et al. (2021, 2022). ASE then reports a constant estimate |
 
 Kossen averages the member probabilities. ASE uses the members for XWED and PPAT
@@ -271,6 +271,17 @@ Set `--ase-update-every N` to refit the forests every N labels instead of on the
 schedule. Acquisition batches stop at refit thresholds, so refits happen at the
 requested label counts. Each objective and repetition starts with fresh copies
 of refitted surrogates. A fixed surrogate is shared without copying.
+
+Set `--no-ase-refits` to keep the forests fixed during acquisition, like the
+deep ensemble. ASE then reports a constant estimate ("ASE (const.)"). This
+follows the large-scale experiments of Kossen et al. (2022, Sec. 7.3), which
+train the surrogate once and keep it fixed, because few test labels are acquired
+compared with the training data and there is no distribution shift. The refits
+are also what makes a cheap run slow: with them a run took about six hours,
+without them about 25 minutes. The thesis runs use this flag. The run records
+`ase_refits` as `none (fixed forests)`. The flag cannot be combined with
+`--ase-update-every` and has no effect on the deep ensemble or oracle
+surrogates, which are always fixed.
 
 By default, AT benchmarking reports all marginal subgroup attributes except raw
 `age`. Uniform sampling, Kossen, ASE, and PPAT each share one sampling run per

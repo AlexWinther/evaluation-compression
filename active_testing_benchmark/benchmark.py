@@ -109,6 +109,7 @@ def build_method_configs(
     batch_size: int = DEFAULT_ACQUISITION_BATCH_SIZE,
     *,
     ase_update_every: int | None = None,
+    ase_refits: bool = True,
 ):
     """Construct the benchmark's six method configurations around one shared surrogate.
 
@@ -120,15 +121,23 @@ def build_method_configs(
     labels when that is given. The deep ensemble stays fixed, as in the large-scale
     experiments of Kossen et al. (2021, 2022).
 
+    With `ase_refits=False` the forests stay fixed as well, like the deep ensemble.
+    This follows the large-scale experiments of Kossen et al. (2022, Sec. 7.3), which
+    train the surrogate once because few test labels are acquired compared with the
+    training data and there is no distribution shift. The ASE estimate is then
+    constant ("ASE (const.)"). It has no effect on surrogates that are never refitted.
+
     XWED needs at least two members. A single surrogate, such as a `LabelOracle`
     control, makes ASE acquire by expected loss instead. A fixed surrogate gives the
     same ASE estimate whatever is acquired, so this only changes which labels it reads.
     """
     if ase_update_every is not None and ase_update_every < 1:
         raise ValueError("ase_update_every must be positive")
+    if not ase_refits and ase_update_every is not None:
+        raise ValueError("ase_update_every cannot be combined with ase_refits=False")
     surrogate_kind = getattr(auxiliary, "surrogate_kind", "forest")
     ase_kwargs = {}
-    if surrogate_kind == "forest":
+    if surrogate_kind == "forest" and ase_refits:
         ase_kwargs["surrogate_update"] = update_random_forest_surrogates
         if ase_update_every is None:
             ase_kwargs["update_schedule"] = KOSSEN_RETRAINING_SCHEDULE
@@ -327,6 +336,7 @@ def run_benchmark(
     protected_columns=("gender",),
     include_accuracy=False,
     ase_update_every: int | None = None,
+    ase_refits: bool = True,
     stratification_attribute: str | None = None,
     pool_size: int | None = None,
     prediction_batch_size: int = 256,
@@ -365,7 +375,11 @@ def run_benchmark(
     if acquisition_batch_size < 1:
         raise ValueError("acquisition_batch_size must be positive")
     methods = build_method_configs(
-        auxiliary, num_classes, acquisition_batch_size, ase_update_every=ase_update_every
+        auxiliary,
+        num_classes,
+        acquisition_batch_size,
+        ase_update_every=ase_update_every,
+        ase_refits=ase_refits,
     )
     shared_methods = [
         (cls, kwargs) for cls, kwargs in methods if not issubclass(cls, StratifiedSampleMean)

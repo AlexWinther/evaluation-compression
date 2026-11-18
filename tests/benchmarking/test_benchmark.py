@@ -440,6 +440,53 @@ def test_ase_update_frequency_accepts_every_positive_value(frequency, valid):
     assert ase["update_every"] == 1
 
 
+@pytest.mark.parametrize("surrogate_kind", ["forest", "resnet_ensemble", "oracle"])
+def test_disabling_ase_refits_fixes_the_forests_and_leaves_other_surrogates_alone(
+    surrogate_kind,
+):
+    auxiliary = SimpleNamespace(
+        surrogates=fitted_surrogates(), proxy=nn.Identity(), surrogate_kind=surrogate_kind
+    )
+    default = method_kwargs(build_method_configs(auxiliary, 2), ActiveSurrogateEstimator)
+    fixed = method_kwargs(
+        build_method_configs(auxiliary, 2, ase_refits=False), ActiveSurrogateEstimator
+    )
+    refit_keys = {"surrogate_update", "update_schedule", "update_every"}
+    # By default only the forests are refitted, on the schedule of Kossen et al. (2021).
+    assert ("surrogate_update" in default) == (surrogate_kind == "forest")
+    # Without refits ASE keeps every surrogate fixed, like the deep ensemble.
+    assert refit_keys.isdisjoint(fixed)
+    assert fixed == {key: value for key, value in default.items() if key not in refit_keys}
+
+
+def test_disabled_ase_refits_reject_an_update_frequency():
+    auxiliary = SimpleNamespace(surrogates=fitted_surrogates(), proxy=nn.Identity())
+    with pytest.raises(ValueError, match="ase_update_every"):
+        build_method_configs(auxiliary, 2, ase_refits=False, ase_update_every=5)
+
+
+@pytest.mark.parametrize("ase_refits", [True, False])
+def test_benchmark_forwards_the_ase_refit_switch(monkeypatch, ase_refits):
+    calls = []
+
+    def build(*args, **kwargs):
+        calls.append(kwargs)
+        return [(UniformSampleMean, {"batch_size": 2})]
+
+    monkeypatch.setattr(benchmark, "build_method_configs", build)
+    benchmark.run_benchmark(
+        model=nn.Identity(),
+        dataset=TinyDataset(),
+        auxiliary=SimpleNamespace(),
+        num_classes=2,
+        device="cpu",
+        seed=0,
+        budget=4,
+        ase_refits=ase_refits,
+    )
+    assert calls[0]["ase_refits"] is ase_refits
+
+
 class LabelledDataset:
     """Twelve two-feature images, a quarter of them positive, with a gender per image."""
 

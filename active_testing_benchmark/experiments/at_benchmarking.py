@@ -100,6 +100,7 @@ def _run_experiment(
     repetitions: int = 50,
     track: bool = True,
     ase_update_every: int | None = None,
+    ase_refits: bool = True,
     protected_attribute: str | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
@@ -110,6 +111,8 @@ def _run_experiment(
 ):
     if ase_update_every is not None and ase_update_every < 1:
         raise ValueError("ase_update_every must be positive")
+    if not ase_refits and ase_update_every is not None:
+        raise ValueError("ase_update_every cannot be combined with ase_refits=False")
     # Without a pool size every repetition evaluates the whole evaluation split (a frozen
     # pool). With one, every repetition draws a new class-stratified pool from it.
     evaluation_pool_size = len(test) if pool_size is None else int(pool_size)
@@ -119,11 +122,15 @@ def _run_experiment(
     if not 1 <= label_budget <= evaluation_pool_size:
         raise ValueError(f"budget must be between 1 and the pool size {evaluation_pool_size}")
     pool_sampling = "fixed" if pool_size is None else "class_stratified"
-    ase_refits = (
+    # How ASE refits its surrogates, recorded as the `ase_refits` parameter. Only the
+    # forests are ever refitted, so `ase_refits=False` changes only their description.
+    ase_refit_description = (
         "none (fixed deep ensemble)"
         if surrogate_kind == "resnet_ensemble"
         else "none (fixed oracle)"
         if surrogate_kind in ORACLE_KINDS
+        else "none (fixed forests)"
+        if not ase_refits
         else "kossen_schedule"
         if ase_update_every is None
         else f"every {ase_update_every}"
@@ -148,7 +155,7 @@ def _run_experiment(
                 {
                     "repetitions": repetitions,
                     "ase_update_every": ase_update_every,
-                    "ase_refits": ase_refits,
+                    "ase_refits": ase_refit_description,
                     "surrogate_kind": surrogate_kind,
                     "proxy_kind": proxy_kind,
                     "oracle_noise": oracle_noise,
@@ -221,6 +228,7 @@ def _run_experiment(
             stratification_attribute=protected_attribute,
             repetitions=repetitions,
             ase_update_every=ase_update_every,
+            ase_refits=ase_refits,
             budget=label_budget,
             pool_size=pool_size,
             acquisition_batch_size=acquisition_batch_size,
@@ -241,7 +249,7 @@ def _run_experiment(
                 "stratification_attribute": protected_attribute,
                 "repetitions": repetitions,
                 "ase_update_every": ase_update_every,
-                "ase_refits": ase_refits,
+                "ase_refits": ase_refit_description,
                 "surrogate_kind": surrogate_kind,
                 "proxy_kind": proxy_kind,
                 "oracle_noise": oracle_noise,
@@ -288,6 +296,7 @@ def run_dev_experiment(
     repetitions: int = 50,
     track: bool = True,
     ase_update_every: int | None = None,
+    ase_refits: bool = True,
     protected_attribute: str | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
@@ -339,6 +348,7 @@ def run_dev_experiment(
         repetitions=repetitions,
         track=track,
         ase_update_every=ase_update_every,
+        ase_refits=ase_refits,
         protected_attribute=protected_attribute,
         surrogate_kind=surrogate_kind,
         proxy_kind=proxy_kind,
@@ -360,6 +370,7 @@ def run_final_experiment(
     repetitions: int = 25,
     track: bool = True,
     ase_update_every: int | None = None,
+    ase_refits: bool = True,
     protected_attribute: str | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
@@ -421,6 +432,7 @@ def run_final_experiment(
         repetitions=repetitions,
         track=track,
         ase_update_every=ase_update_every,
+        ase_refits=ase_refits,
         protected_attribute=protected_attribute,
         surrogate_kind=surrogate_kind,
         proxy_kind=proxy_kind,
@@ -449,6 +461,15 @@ def main():
         help=(
             "Refit the forest surrogates of ASE every N acquired labels "
             "(default: the retraining schedule of Kossen et al., 2021)"
+        ),
+    )
+    parser.add_argument(
+        "--no-ase-refits",
+        action="store_true",
+        help=(
+            "Keep the forest surrogates of ASE fixed during acquisition, as in the "
+            "large-scale experiments of Kossen et al. (2022, Sec. 7.3). No effect on "
+            "the deep ensemble or oracle surrogates, which are always fixed"
         ),
     )
     parser.add_argument(
@@ -542,6 +563,8 @@ def main():
         parser.error("--repetitions must be positive")
     if args.ase_update_every is not None and args.ase_update_every < 1:
         parser.error("--ase-update-every must be positive")
+    if args.no_ase_refits and args.ase_update_every is not None:
+        parser.error("--ase-update-every cannot be combined with --no-ase-refits")
     if args.early_stopping_patience is not None and args.early_stopping_patience < 1:
         parser.error("--early-stopping-patience must be positive")
     if not 0.0 <= args.oracle_noise <= 1.0:
@@ -586,6 +609,7 @@ def main():
         track=not args.no_mlflow,
         repetitions=args.repetitions,
         ase_update_every=args.ase_update_every,
+        ase_refits=not args.no_ase_refits,
         protected_attribute=args.protected_attribute,
         surrogate_kind=args.surrogate,
         proxy_kind=args.proxy,

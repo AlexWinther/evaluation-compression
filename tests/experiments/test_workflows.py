@@ -395,6 +395,40 @@ def test_pipeline_refits_ase_and_records_custom_frequency(
 
 
 @pytest.mark.parametrize("final", [False, True])
+def test_pipeline_keeps_the_forests_fixed_without_ase_refits(
+    local_mlflow, tiny_pipeline, monkeypatch, final
+):
+    arguments, _ = tiny_pipeline
+
+    def fit_auxiliary(dataset, holdout, classes, config, device, **kwargs):
+        loader = torch.utils.data.DataLoader(dataset, batch_size=8)
+        models = tuple(
+            RandomForestModule(2, nn.Identity(), n_estimators=5, random_state=seed).fit(loader)
+            for seed in (11, 12, 13)
+        )
+        return SimpleNamespace(surrogates=models[:2], proxy=models[2], seeds=(11, 12, 13))
+
+    updates = []
+
+    def update(models, X, y):
+        updates.append(len(y))
+        update_random_forest_surrogates(models, X, y)
+
+    monkeypatch.setattr(experiment, "fit_auxiliary_models", fit_auxiliary)
+    monkeypatch.setattr(benchmark, "update_random_forest_surrogates", update)
+    monkeypatch.setattr("builtins.input", lambda prompt: "FINAL")
+    runner = experiment.run_final_experiment if final else experiment.run_dev_experiment
+    runner(**arguments, repetitions=1, ase_refits=False)
+    # With refits the Kossen schedule would refit after 5 and 10 of the 16 labels.
+    assert updates == []
+    (run,) = runs_for(local_mlflow, "AT_final" if final else "AT_dev")
+    assert run.data.params["ase_refits"] == "none (fixed forests)"
+    metadata = json.loads(next(arguments["output_dir"].glob("*.json")).read_text())
+    assert metadata["configuration"]["ase_refits"] == "none (fixed forests)"
+    assert metadata["configuration"]["ase_update_every"] is None
+
+
+@pytest.mark.parametrize("final", [False, True])
 @pytest.mark.parametrize("protected_attribute", [None, "race"])
 def test_cli_forwards_protected_attribute(monkeypatch, final, protected_attribute):
     arguments = ["experiment", "--no-mlflow"]
@@ -540,6 +574,34 @@ def test_run_experiment_rejects_a_pool_or_budget_beyond_the_split(
     assert not benchmark_arguments
 
 
+@pytest.mark.parametrize(
+    "surrogate_kind,ase_refits,description",
+    [
+        ("forest", True, "kossen_schedule"),
+        ("forest", False, "none (fixed forests)"),
+        ("resnet_ensemble", True, "none (fixed deep ensemble)"),
+        ("resnet_ensemble", False, "none (fixed deep ensemble)"),
+        ("oracle", False, "none (fixed oracle)"),
+    ],
+)
+def test_run_experiment_forwards_the_ase_refit_switch_and_records_it(
+    monkeypatch, tmp_path, surrogate_kind, ase_refits, description
+):
+    benchmark_arguments = stub_experiment_stages(monkeypatch)
+    run_stubbed_experiment(tmp_path, surrogate_kind=surrogate_kind, ase_refits=ase_refits)
+    assert benchmark_arguments["ase_refits"] is ase_refits
+    metadata = json.loads(next((tmp_path / "results").glob("*.json")).read_text())
+    # The switch only affects the forests, the other surrogates are always fixed.
+    assert metadata["configuration"]["ase_refits"] == description
+
+
+def test_run_experiment_rejects_an_update_frequency_without_ase_refits(monkeypatch, tmp_path):
+    benchmark_arguments = stub_experiment_stages(monkeypatch)
+    with pytest.raises(ValueError, match="ase_update_every"):
+        run_stubbed_experiment(tmp_path, ase_refits=False, ase_update_every=5)
+    assert not benchmark_arguments
+
+
 @pytest.mark.parametrize("final", [False, True])
 def test_cli_forwards_pool_size_and_budget(monkeypatch, final):
     args = ["experiment", "--no-mlflow", "--pool-size", "1000", "--budget", "300"]
@@ -591,6 +653,36 @@ def test_cli_rejects_nonpositive_ase_update_frequency(monkeypatch, capsys, frequ
         experiment.main()
     assert error.value.code == 2
     assert "--ase-update-every must be positive" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("final", [False, True])
+@pytest.mark.parametrize("disable_refits", [False, True])
+def test_cli_forwards_the_ase_refit_switch(monkeypatch, final, disable_refits):
+    args = ["experiment", "--no-mlflow"]
+    if final:
+        args += ["--FINAL"]
+    if disable_refits:
+        args += ["--no-ase-refits"]
+    monkeypatch.setattr("sys.argv", args)
+    calls = []
+    runner = "run_final_experiment" if final else "run_dev_experiment"
+    monkeypatch.setattr(experiment, runner, lambda **kwargs: calls.append(kwargs) or {})
+    experiment.main()
+    # Without the flag, ASE keeps refitting the forests on the Kossen schedule.
+    assert calls[0]["ase_refits"] is not disable_refits
+
+
+def test_cli_rejects_an_update_frequency_without_ase_refits(monkeypatch, capsys):
+    arguments = ["experiment", "--no-ase-refits", "--ase-update-every", "5"]
+    monkeypatch.setattr("sys.argv", arguments)
+    monkeypatch.setattr(
+        experiment, "run_dev_experiment", lambda **kwargs: pytest.fail("Ran experiment")
+    )
+    with pytest.raises(SystemExit) as error:
+        experiment.main()
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert "--ase-update-every cannot be combined with --no-ase-refits" in message
 
 
 def test_loss_concentration_finds_the_share_of_loss_held_by_confident_errors():
