@@ -39,6 +39,87 @@ fairvision-metadata disease="dr" *args: requirements
 experiment *args: requirements
     uv run python -m active_testing_benchmark.experiments.at_benchmarking "$@"
 
+# Run every thesis AT experiment in sequence; flags after `--` go to every run
+[arg("repetitions", long)]
+[arg("pool_size", long="pool-size")]
+[arg("budget", long)]
+[arg("acquisition_batch_size", long)]
+[arg("checkpoint_dir", long="checkpoint-dir")]
+[arg("reuse_trained_model", long="reuse-trained-model", value="true")]
+[arg("seed", long)]
+thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisition_batch_size="5" checkpoint_dir="models/final-dev" reuse_trained_model="false" seed="" *flags: requirements
+    #!/usr/bin/env bash
+    # Stop at the first failing run, so later runs never reuse a stale or missing model.
+    set -euo pipefail
+
+    repetitions="$1"
+    pool_size="$2"
+    budget="$3"
+    acquisition_batch_size="$4"
+    checkpoint_dir="$5"
+    reuse_trained_model="$6"
+    seed="$7"
+    shift 7
+    # Anything after `--` on the command line, passed unchanged to every run. The
+    extra_flags=("$@")
+
+    noisy_oracle_levels=(0.01 0.02 0.03 0.05 0.075 0.1 0.15 0.2 0.3 0.5)
+    model_noisy_oracle_levels=(0.05 0.1 0.2 0.4 0.6 0.8 1.0)
+
+    # One seed for both diseases. It fixes the development split, the model
+    # under test, the surrogates and the benchmark repetitions, so reporting it
+    # lets others repeat the runs with --seed. Without --seed being specified a
+    # retrain draws a new 32-bit seed here.
+    if [[ -z "$seed" && "$reuse_trained_model" != "true" ]]; then
+        seed="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+    fi
+    if [[ -n "$seed" ]]; then
+        echo "==> thesis-experiments-dev seed: $seed"
+    fi
+
+    for disease in dr glaucoma; do
+        # Flags shared by every run per disease.
+        common=(
+            --disease "$disease" --repetitions "$repetitions" --pool-size "$pool_size" 
+            --budget "$budget" --checkpoint-dir "$checkpoint_dir"
+            --acquisition-batch-size "$acquisition_batch_size"
+            ${extra_flags[@]+"${extra_flags[@]}"}
+        )
+
+        # Only the first run of a disease retrains the model, unless instructed otherwise.
+        # A seat can be specified but must match the previously trained model if reusing it
+        first_run_model=()
+        if [[ "$reuse_trained_model" == "true" ]]; then
+            first_run_model+=(--reuse-trained-model)
+        fi
+        if [[ -n "$seed" ]]; then
+            first_run_model+=(--seed "$seed")
+        fi
+
+        # Expensive surrogate and proxy (first run of the disease)
+        just experiment "${common[@]}" ${first_run_model[@]+"${first_run_model[@]}"} \
+            --surrogate resnet_ensemble --proxy resnet_ensemble
+
+        # Cheap surrogate and proxy
+        just experiment "${common[@]}" --reuse-trained-model \
+            --surrogate forest --proxy imagenet_probe --no-ase-refits
+
+        # Oracle run (perfect surrogate and proxy)
+        just experiment "${common[@]}" --reuse-trained-model --surrogate oracle --proxy oracle
+
+        # Noise <-> oracle sweep
+        for noise in "${noisy_oracle_levels[@]}"; do
+            just experiment "${common[@]}" --reuse-trained-model \
+                --surrogate noisy_oracle --proxy noisy_oracle --oracle-noise "$noise"
+        done
+
+        # Noise <-> model sweep
+        for noise in "${model_noisy_oracle_levels[@]}"; do
+            just experiment "${common[@]}" --reuse-trained-model \
+                --surrogate model_noisy_oracle --proxy model_noisy_oracle --oracle-noise "$noise"
+        done
+    done
+
 # Compare ResNet-18 and EfficientNet-B0 using the new training pipeline
 model-selection *args: requirements
     uv run python -m active_testing_benchmark.experiments.model_selection "$@"

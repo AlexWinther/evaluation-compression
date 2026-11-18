@@ -204,6 +204,64 @@ This requires typing `FINAL` at the interactive prompt before any
 final-experiment data is loaded. The prompt also applies when reusing a final
 checkpoint. `--FINAL` flag is only available for the AT benchmarking experiment.
 
+#### Thesis runs
+
+One command runs every AT experiment of the thesis, strictly in sequence, and
+stops at the first failure:
+
+```bash
+just thesis-experiments-dev
+```
+
+For `dr` and then `glaucoma` it runs development benchmarks with 200
+repetitions, resampled pools of 500, a budget of 250 and acquisition batches of
+5, with checkpoints in `models/final-dev`:
+
+1. the expensive condition (`--surrogate resnet_ensemble --proxy resnet_ensemble`),
+2. the cheap condition (`--surrogate forest --proxy imagenet_probe --no-ase-refits`),
+3. the oracle control (`--surrogate oracle --proxy oracle`),
+4. `noisy_oracle` at noise 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3
+   and 0.5,
+5. `model_noisy_oracle` at noise 0.05, 0.1, 0.2, 0.4, 0.6, 0.8 and 1.0.
+
+That is 40 runs. By default the first run of each disease trains the model under
+test, which replaces any checkpoint already in the checkpoint directory. The
+deep-ensemble surrogate is cached per seed, so that run also trains a new
+ensemble. Every later run of that disease reuses both. The total running time
+has not been measured.
+
+One seed is used for both diseases. It fixes the development split, the model
+under test, the surrogates and the benchmark repetitions. Without `--seed` the
+recipe draws a random seed, prints it at the start and records it in every run.
+Pass that seed to repeat the runs:
+
+```bash
+just thesis-experiments-dev --seed 1234567890 --checkpoint-dir models/reproduction
+```
+
+Training on a GPU or on MPS is not fully deterministic, so a repeated run has
+the same splits and seeds but may not give bit-identical models.
+
+The recipe also has the named options `--repetitions`, `--pool-size`, `--budget`,
+`--checkpoint-dir` and `--reuse-trained-model`. To keep the checkpoints in
+`models/final-dev` and train nothing:
+
+```bash
+just thesis-experiments-dev --reuse-trained-model
+```
+
+With `--reuse-trained-model`, a given `--seed` must match the seed that trained
+the checkpoints.
+
+Anything after `--` is passed unchanged to every run. A cheap smoke test that
+trains into a separate directory without MLflow tracking:
+
+```bash
+just thesis-experiments-dev --repetitions 2 --checkpoint-dir models/smoke-test -- --no-mlflow --epochs 1
+```
+
+Named recipe options need a recent version of `just` (tested with 1.59).
+
 #### Methods and subgroup reporting
 
 AT benchmarking runs uniform, balanced/proportional stratified, Kossen,
