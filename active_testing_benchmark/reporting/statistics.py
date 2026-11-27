@@ -1,0 +1,554 @@
+"""Statistics of the thesis analysis: bootstrap intervals, p-values and the Holm adjustment."""
+
+import numpy as np
+import pandas as pd
+
+# Bootstrap resamples of every interval and p-value in the analysis.
+N_BOOT = 10_000
+# Confidence level of every bootstrap interval.
+CONFIDENCE_LEVEL = 0.95
+# Seed of the bootstrap draws. Each summary seeds a fresh generator per surrogate tier and
+# then visits the diseases in sorted order, so changing that order changes the numbers.
+BOOTSTRAP_SEED = 0
+# Every MSE ratio compares a method with uniform sampling.
+BASELINE = "UniformSampleMean"
+# Family-wise error rate of the Holm-adjusted comparisons against the baseline.
+ALPHA = 0.05
+
+# Methods that do not use a surrogate. Their results do not depend on the surrogate tier.
+SURROGATE_FREE_METHODS = ("StratifiedSampleMeanProportional", "StratifiedSampleMeanBalanced")
+# Methods that sample or estimate with a surrogate, in table order.
+SURROGATE_METHODS = (
+    "KossenActiveTesting",
+    "PredictionPoweredActiveTesting",
+    "ActiveSurrogateEstimator",
+)
+# The surrogate tier recorded for surrogate-free methods once the tiers are merged.
+NO_SURROGATE_TIER = "none"
+
+
+def holm_adjust(p_values: np.ndarray) -> np.ndarray:
+    """Holm step-down adjusted p-values, which control the family-wise error rate.
+
+    The smallest p-value is multiplied by the number of tests, the next by one less, and so
+    on. A running maximum keeps the adjusted values in the order of the raw ones, and no
+    adjusted value exceeds 1 (Holm, 1979).
+    """
+    p_values = np.asarray(p_values, dtype=float)
+    order = np.argsort(p_values)
+    scaled = (len(p_values) - np.arange(len(p_values))) * p_values[order]
+    adjusted = np.empty_like(p_values)
+    adjusted[order] = np.minimum(np.maximum.accumulate(scaled), 1.0)
+    return adjusted
+
+
+def repetition_matrix(errors: pd.DataFrame) -> pd.DataFrame:
+    """Squared errors of one disease and tier as repetitions by (method, budget).
+
+    Only repetitions with a value for every method and budget are kept, so every bootstrap
+    replicate compares the methods on the same repetitions.
+    """
+    return errors.pivot_table(
+        index="repetition", columns=["method", "budget"], values="squared_error"
+    ).dropna()
+
+
+def bootstrap_log_mse(
+    matrix: pd.DataFrame, rng: np.random.Generator, n_boot: int
+) -> tuple[pd.Series, pd.DataFrame]:
+    """Log MSE per (method, budget), estimated and in each bootstrap replicate.
+
+    A replicate draws multinomial weights over the repetitions, which is the same as
+    resampling whole repetitions with replacement. Returns the estimate (one value per
+    column of `matrix`) and the replicates (`n_boot` rows with the same columns).
+    """
+    n_reps = len(matrix)
+    weights = rng.multinomial(n_reps, np.full(n_reps, 1 / n_reps), size=n_boot) / n_reps
+    estimate = np.log(matrix.mean())
+    replicates = pd.DataFrame(np.log(weights @ matrix.to_numpy()), columns=matrix.columns)
+    return estimate, replicates
+
+
+def percentile_interval(
+    replicates: np.ndarray, confidence_level: float = CONFIDENCE_LEVEL
+) -> tuple[np.ndarray, np.ndarray]:
+    """Percentile bootstrap interval of a statistic from its replicates (the first axis).
+
+    For one statistic (1-D `replicates`) the bounds are scalars. For a curve (one column per
+    budget) they hold one bound per column, which is the pointwise interval.
+    """
+    lo, hi = np.quantile(
+        replicates, [(1 - confidence_level) / 2, (1 + confidence_level) / 2], axis=0
+    )
+    return lo, hi
+
+
+def bootstrap_p_value(log_ratio_replicates: np.ndarray, n_boot: int) -> float:
+    """Two-sided bootstrap p-value for a log ratio of 0 (a ratio of 1).
+
+    Twice the smaller share of replicates on either side of 0. This inverts the percentile
+    interval: p < 0.05 exactly when the 95% interval excludes a ratio of 1. With `n_boot`
+    replicates it cannot be resolved below 1 / n_boot, which is the floor.
+    """
+    smaller_tail = min(np.mean(log_ratio_replicates <= 0), np.mean(log_ratio_replicates >= 0))
+    return float(min(max(2 * smaller_tail, 1 / n_boot), 1.0))
+
+
+def merge_surrogate_free_methods(summary: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """Keep each surrogate-free method once, with tier `NO_SURROGATE_TIER`.
+
+    Surrogate-free methods run in the benchmark run of every surrogate tier with the same
+    seeds, so their results must agree across tiers. `keys` are the columns besides the tier
+    that identify one comparison, for example disease and method. Raises a ValueError naming
+    the method when the tiers disagree, since the benchmark runs are then not comparable.
+    """
+    surrogate_free = summary[summary["method"].isin(SURROGATE_FREE_METHODS)]
+    spread = surrogate_free.groupby(keys)["geo_mean_ratio"].agg(np.ptp)
+    differing = spread[~np.isclose(spread, 0)]
+    if not differing.empty:
+        raise ValueError(
+            "Surrogate-free methods differ between the surrogate tiers, so the benchmark runs "
+            f"are not comparable: {', '.join(map(str, differing.index))}"
+        )
+    surrogate_free = surrogate_free.drop_duplicates(keys).assign(surrogate_tier=NO_SURROGATE_TIER)
+    return pd.concat(
+        [surrogate_free, summary[~summary["method"].isin(SURROGATE_FREE_METHODS)]],
+        ignore_index=True,
+    )
+
+
+def geo_mean_ratio_summary(
+    errors: pd.DataFrame, n_boot: int = N_BOOT, seed: int = BOOTSTRAP_SEED
+) -> pd.DataFrame:
+    """Geometric-mean MSE ratio against `BASELINE` per disease, surrogate tier and method.
+
+    The MSE ratio of a method is its MSE divided by the baseline's at the same budget, and the
+    summary is the geometric mean of that ratio over every budget (the mean of the log
+    ratios). A ratio below 1 means the method beats uniform sampling. The interval is the
+    percentile interval of the bootstrap over whole repetitions, and `p` is the bootstrap
+    p-value of `bootstrap_p_value`.
+
+    Surrogate-free methods are kept once with tier `NO_SURROGATE_TIER`, and `p_holm` adjusts
+    `p` over all remaining comparisons. Returns one row per comparison with the columns
+    `disease`, `surrogate_tier`, `method`, `n_reps`, `geo_mean_ratio`, `lo`, `hi`, `p` and
+    `p_holm`.
+    """
+    rows = []
+    for tier, in_tier in errors.groupby("surrogate_tier"):
+        rng = np.random.default_rng(seed)
+        for disease, in_disease in in_tier.groupby("disease"):
+            matrix = repetition_matrix(in_disease)
+            log_mse, log_mse_replicates = bootstrap_log_mse(matrix, rng, n_boot)
+            methods = matrix.columns.get_level_values("method").unique().drop(BASELINE)
+            for method in methods:
+                # Mean over budgets of the log ratio = log of the geometric-mean ratio.
+                estimate = (log_mse[method] - log_mse[BASELINE]).mean()
+                replicates = (log_mse_replicates[method] - log_mse_replicates[BASELINE]).mean(
+                    axis=1
+                )
+                lo, hi = percentile_interval(replicates)
+                rows.append(
+                    {
+                        "disease": disease,
+                        "surrogate_tier": tier,
+                        "method": method,
+                        "n_reps": len(matrix),
+                        "geo_mean_ratio": float(np.exp(estimate)),
+                        "lo": float(np.exp(lo)),
+                        "hi": float(np.exp(hi)),
+                        "p": bootstrap_p_value(replicates.to_numpy(), n_boot),
+                    }
+                )
+    summary = merge_surrogate_free_methods(pd.DataFrame(rows), keys=["disease", "method"])
+    summary["p_holm"] = holm_adjust(summary["p"].to_numpy())
+    return summary.sort_values(["disease", "method", "surrogate_tier"], ignore_index=True)
+
+
+# Budget bands, as (lower, upper] labelled share of the pool, for the ratio within a band.
+# The geometric mean over every budget hides a method that is worse than uniform with few
+# labels and better with many. These bands were chosen on the development suite and fixed
+# under the development protocol before the final suite ran, so they are not tuned to it.
+BUDGET_BANDS = {"1-10%": (0.0, 0.10), "11-25%": (0.10, 0.25), "26-50%": (0.25, 0.50)}
+
+
+def band_ratio_summary(
+    errors: pd.DataFrame,
+    bands: dict[str, tuple[float, float]] = BUDGET_BANDS,
+    n_boot: int = N_BOOT,
+    seed: int = BOOTSTRAP_SEED,
+) -> pd.DataFrame:
+    """Geometric-mean MSE ratio against `BASELINE` within each budget band.
+
+    The computation of `geo_mean_ratio_summary`, with the mean of the log ratio taken over
+    the budgets of one band instead of over every budget, so a single band that covers every
+    budget reproduces that summary. All bands use the same bootstrap draws. A band holds the
+    budgets in (lower, upper], compared after rounding to 6 decimals so that a budget share
+    such as 0.1 is not lost to floating-point error. Bands without budgets are left out.
+
+    `p_holm` adjusts over every comparison of every band together. Returns the columns of
+    `geo_mean_ratio_summary` plus `band` (ordered as in `bands`) and `n_budgets`.
+    """
+    rows = []
+    for tier, in_tier in errors.groupby("surrogate_tier"):
+        rng = np.random.default_rng(seed)
+        for disease, in_disease in in_tier.groupby("disease"):
+            matrix = repetition_matrix(in_disease)
+            log_mse, log_mse_replicates = bootstrap_log_mse(matrix, rng, n_boot)
+            budgets = matrix[BASELINE].columns.to_numpy().round(6)
+            methods = matrix.columns.get_level_values("method").unique().drop(BASELINE)
+            for method in methods:
+                log_ratio = (log_mse[method] - log_mse[BASELINE]).to_numpy()
+                log_ratio_replicates = (
+                    log_mse_replicates[method] - log_mse_replicates[BASELINE]
+                ).to_numpy()
+                for band, (lower, upper) in bands.items():
+                    in_band = (budgets > lower) & (budgets <= upper)
+                    if not in_band.any():
+                        continue
+                    replicates = log_ratio_replicates[:, in_band].mean(axis=1)
+                    lo, hi = percentile_interval(replicates)
+                    rows.append(
+                        {
+                            "disease": disease,
+                            "surrogate_tier": tier,
+                            "method": method,
+                            "band": band,
+                            "n_budgets": int(in_band.sum()),
+                            "n_reps": len(matrix),
+                            "geo_mean_ratio": float(np.exp(log_ratio[in_band].mean())),
+                            "lo": float(np.exp(lo)),
+                            "hi": float(np.exp(hi)),
+                            "p": bootstrap_p_value(replicates, n_boot),
+                        }
+                    )
+    summary = merge_surrogate_free_methods(pd.DataFrame(rows), keys=["disease", "method", "band"])
+    summary["p_holm"] = holm_adjust(summary["p"].to_numpy())
+    summary["band"] = pd.Categorical(summary["band"], categories=list(bands), ordered=True)
+    return summary.sort_values(["disease", "method", "surrogate_tier", "band"], ignore_index=True)
+
+
+def simultaneous_band(
+    estimate: np.ndarray, replicates: np.ndarray, confidence_level: float = CONFIDENCE_LEVEL
+) -> tuple[np.ndarray, np.ndarray]:
+    """Simultaneous bootstrap band of a curve, on the scale of `estimate`.
+
+    `estimate` holds one value per budget and `replicates` one row per bootstrap replicate.
+    Each replicate's deviation is standardised by the bootstrap standard error per budget,
+    and the band half-width is the `confidence_level` quantile of the largest standardised
+    deviation over the budgets (a max-|t| band). The whole curve then lies inside the band
+    in that share of the replicates, so a method beats the baseline at every budget where
+    its band lies below a ratio of 1.
+    """
+    standard_error = replicates.std(axis=0, ddof=1)
+    max_deviation = np.max(np.abs(replicates - estimate) / standard_error, axis=1)
+    critical_value = np.quantile(max_deviation, confidence_level)
+    return estimate - critical_value * standard_error, estimate + critical_value * standard_error
+
+
+def ratio_curves(
+    errors: pd.DataFrame, n_boot: int = N_BOOT, seed: int = BOOTSTRAP_SEED
+) -> pd.DataFrame:
+    """MSE ratio against `BASELINE` at every budget, with pointwise and simultaneous bands.
+
+    Uses the same bootstrap over whole repetitions and the same draws as
+    `geo_mean_ratio_summary` (a fresh generator per surrogate tier, diseases in sorted
+    order). `lo` and `hi` are the pointwise percentile interval at each budget, and
+    `sim_lo` and `sim_hi` the simultaneous band of `simultaneous_band`, computed on the log
+    ratio. Returns one row per disease, surrogate tier, method and budget with the columns
+    `disease`, `surrogate_tier`, `method`, `budget`, `mse_ratio`, `lo`, `hi`, `sim_lo` and
+    `sim_hi`. Surrogate-free methods appear in every tier.
+    """
+    frames = []
+    for tier, in_tier in errors.groupby("surrogate_tier"):
+        rng = np.random.default_rng(seed)
+        for disease, in_disease in in_tier.groupby("disease"):
+            matrix = repetition_matrix(in_disease)
+            log_mse, log_mse_replicates = bootstrap_log_mse(matrix, rng, n_boot)
+            methods = matrix.columns.get_level_values("method").unique().drop(BASELINE)
+            for method in methods:
+                log_ratio = log_mse[method] - log_mse[BASELINE]
+                log_ratio_replicates = (
+                    log_mse_replicates[method] - log_mse_replicates[BASELINE]
+                ).to_numpy()
+                lo, hi = percentile_interval(log_ratio_replicates)
+                sim_lo, sim_hi = simultaneous_band(log_ratio.to_numpy(), log_ratio_replicates)
+                frames.append(
+                    pd.DataFrame(
+                        {
+                            "disease": disease,
+                            "surrogate_tier": tier,
+                            "method": method,
+                            "budget": log_ratio.index,
+                            "mse_ratio": np.exp(log_ratio.to_numpy()),
+                            "lo": np.exp(lo),
+                            "hi": np.exp(hi),
+                            "sim_lo": np.exp(sim_lo),
+                            "sim_hi": np.exp(sim_hi),
+                        }
+                    )
+                )
+    return pd.concat(frames, ignore_index=True)
+
+
+# The method whose RMSE is compared with uniform sampling in the ASE crossover.
+ASE = "ActiveSurrogateEstimator"
+
+
+def rmse_curves(
+    errors: pd.DataFrame, n_boot: int = N_BOOT, seed: int = BOOTSTRAP_SEED
+) -> pd.DataFrame:
+    """RMSE of every method at every budget, with a pointwise percentile interval.
+
+    Uses the same bootstrap over whole repetitions and the same draws as
+    `geo_mean_ratio_summary` (a fresh generator per surrogate tier, diseases in sorted
+    order). The interval is the square root of the percentile interval of the MSE, which is
+    the percentile interval of the RMSE because the square root is monotone. Returns one row
+    per disease, surrogate tier, method and budget with the columns `disease`,
+    `surrogate_tier`, `method`, `budget`, `rmse`, `lo` and `hi`.
+    """
+    frames = []
+    for tier, in_tier in errors.groupby("surrogate_tier"):
+        rng = np.random.default_rng(seed)
+        for disease, in_disease in in_tier.groupby("disease"):
+            matrix = repetition_matrix(in_disease)
+            log_mse, log_mse_replicates = bootstrap_log_mse(matrix, rng, n_boot)
+            for method in matrix.columns.get_level_values("method").unique():
+                lo, hi = percentile_interval(np.exp(log_mse_replicates[method].to_numpy()))
+                frames.append(
+                    pd.DataFrame(
+                        {
+                            "disease": disease,
+                            "surrogate_tier": tier,
+                            "method": method,
+                            "budget": log_mse[method].index,
+                            "rmse": np.sqrt(np.exp(log_mse[method].to_numpy())),
+                            "lo": np.sqrt(lo),
+                            "hi": np.sqrt(hi),
+                        }
+                    )
+                )
+    return pd.concat(frames, ignore_index=True)
+
+
+def ase_crossover(curves: pd.DataFrame) -> pd.DataFrame:
+    """First budget from which ASE has a larger RMSE than uniform at every larger budget.
+
+    `curves` is the output of `rmse_curves`. ASE's error barely shrinks with the budget, so
+    it beats uniform sampling with few labels and loses once uniform has caught up. The
+    crossover is missing (NaN) when ASE is at least as good as uniform at the largest budget.
+    Returns one row per disease and surrogate tier with the crossover budget, ASE's RMSE
+    there, and the RMSE of ASE and uniform at the smallest and the largest budget.
+    """
+    rows = []
+    for (disease, tier), in_disease_tier in curves.groupby(["disease", "surrogate_tier"]):
+        rmse = in_disease_tier.pivot(index="budget", columns="method", values="rmse").sort_index()
+        ase_worse = rmse[ASE] > rmse[BASELINE]
+        # True at the budgets after the last one where ASE was at least as good as uniform.
+        worse_from_here_on = ase_worse[::-1].cummin()[::-1]
+        crossover = worse_from_here_on.idxmax() if worse_from_here_on.any() else np.nan
+        rows.append(
+            {
+                "disease": disease,
+                "surrogate_tier": tier,
+                "crossover_budget": crossover,
+                "ase_rmse_at_crossover": rmse[ASE].get(crossover, np.nan),
+                "ase_rmse_smallest_budget": rmse[ASE].iloc[0],
+                "ase_rmse_largest_budget": rmse[ASE].iloc[-1],
+                "uniform_rmse_smallest_budget": rmse[BASELINE].iloc[0],
+                "uniform_rmse_largest_budget": rmse[BASELINE].iloc[-1],
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def significance_direction(summary: pd.DataFrame, alpha: float = ALPHA) -> pd.Series:
+    """'better', 'worse' or '' per comparison, from `p_holm` and the side of a ratio of 1."""
+    significant = summary["p_holm"] < alpha
+    direction = np.where(summary["geo_mean_ratio"] < 1, "better", "worse")
+    return pd.Series(np.where(significant, direction, ""), index=summary.index)
+
+
+# Surrogate-based sampling methods whose MSE ratio the surrogate-quality figure relates to the
+# surrogate diagnostics. ASE estimates rather than samples with its surrogate, so it is left out.
+SURROGATE_QUALITY_METHODS = ("KossenActiveTesting", "PredictionPoweredActiveTesting")
+# Columns of `suite.surrogate_quality_errors` that identify one benchmark run.
+RUN_KEYS = ["disease", "surrogate_kind", "proxy_kind", "oracle_noise"]
+
+
+def surrogate_quality_summary(
+    errors: pd.DataFrame,
+    methods: tuple[str, ...] = SURROGATE_QUALITY_METHODS,
+    n_boot: int = N_BOOT,
+    seed: int = BOOTSTRAP_SEED,
+) -> pd.DataFrame:
+    """Geometric-mean MSE ratio against `BASELINE` per benchmark run and method.
+
+    `errors` has the columns of `geo_mean_ratio_summary`'s input plus the setting columns in
+    `RUN_KEYS`, as written by `suite.surrogate_quality_errors`. The ratio and its percentile
+    interval are computed as in `geo_mean_ratio_summary`, but separately for every benchmark
+    run (oracle runs included), with a fresh generator per run. Returns one row per run and
+    method with the `RUN_KEYS`, `surrogate_tier` (missing for oracle runs), `method`,
+    `n_reps`, `geo_mean_ratio`, `lo` and `hi`. No p-values are reported, since the figure
+    only shows the intervals of the real surrogates.
+    """
+    rows = []
+    for keys, in_run in errors.groupby(RUN_KEYS):
+        rng = np.random.default_rng(seed)
+        matrix = repetition_matrix(in_run)
+        log_mse, log_mse_replicates = bootstrap_log_mse(matrix, rng, n_boot)
+        for method in methods:
+            estimate = (log_mse[method] - log_mse[BASELINE]).mean()
+            replicates = (log_mse_replicates[method] - log_mse_replicates[BASELINE]).mean(axis=1)
+            lo, hi = percentile_interval(replicates)
+            rows.append(
+                {
+                    **dict(zip(RUN_KEYS, keys)),
+                    "surrogate_tier": in_run["surrogate_tier"].iloc[0],
+                    "method": method,
+                    "n_reps": len(matrix),
+                    "geo_mean_ratio": float(np.exp(estimate)),
+                    "lo": float(np.exp(lo)),
+                    "hi": float(np.exp(hi)),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+# Protected attributes whose reporting groups the subgroup analysis compares. Two attributes
+# keep the subgroup interval plot readable. Every benchmark run also records four others.
+SUBGROUP_ATTRIBUTES = ("gender", "race")
+# Reporting groups with a smaller mean size in a pool are left out, because with only a few
+# of their items labelled their MSE is too noisy to compare.
+MIN_GROUP_SIZE = 20
+# A subgroup risk is compared at a budget only when it is defined (the group got at least one
+# label) in this share of the repetitions, for both methods and both surrogate tiers.
+MIN_COVERAGE = 0.9
+# Group names of the overall risk and of the geometric mean over the shown reporting groups.
+OVERALL_GROUP = "Overall risk"
+ALL_GROUPS = "All shown groups (geo. mean)"
+# The surrogate tiers of the subgroup analysis. All of them share one set of bootstrap draws.
+SUBGROUP_TIERS = ("cheap", "expensive")
+
+
+def _subgroup_error_matrix(curves: pd.DataFrame, method: str, group: str | None) -> pd.DataFrame:
+    """Estimated minus exact pool risk of one group (or overall), repetitions by labels."""
+    suffix = "" if group is None else f" {group}"
+    rows = curves[curves["method"] == method]
+    error = rows["risk" + suffix] - rows["reference_risk" + suffix]
+    return rows.assign(error=error).pivot(index="repetition", columns="n_labels", values="error")
+
+
+def _defined_log_mse(errors: np.ndarray, defined: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Log MSE per budget over the repetitions where the subgroup risk is defined.
+
+    `errors` and `defined` are repetitions by budgets, and each row of `weights` weighs the
+    repetitions (equal weights for the estimate, multinomial ones for a bootstrap replicate).
+    """
+    squared = np.where(defined, errors**2, 0.0)
+    return np.log((weights @ squared) / (weights @ defined))
+
+
+def subgroup_ratio_summary(
+    curves: pd.DataFrame,
+    method: str,
+    min_group_size: float = MIN_GROUP_SIZE,
+    min_coverage: float = MIN_COVERAGE,
+    n_boot: int = N_BOOT,
+    seed: int = BOOTSTRAP_SEED,
+) -> pd.DataFrame:
+    """Geometric-mean MSE ratio of `method` against `BASELINE` for each subgroup risk.
+
+    `curves` comes from `suite.subgroup_curves`: the `SHARED_GROUP` rows of both surrogate
+    tiers, with `risk <group>`, `reference_risk <group>` and `pool_n_<group>` columns per
+    reporting group. The overall risk is compared as well. A group is left out when its mean
+    pool size is below `min_group_size`. Its subgroup risk is undefined in repetitions where
+    it got no labels, so it is compared only at budgets where it is defined in at least
+    `min_coverage` of the repetitions for both methods and both tiers, and the MSE at a
+    budget averages over the repetitions where it is defined.
+
+    One generator is drawn for all diseases, which are visited in sorted order. The bootstrap
+    weights of a disease are shared by every group and both tiers, which keeps the
+    comparisons paired and gives an interval for the geometric mean over the shown groups
+    (group `ALL_GROUPS`).
+
+    Returns one row per disease, tier and group with the columns `disease`,
+    `surrogate_tier`, `attribute`, `group`, `pool_n` (mean group size in a pool),
+    `first_n_labels` and `n_budgets` (the budgets compared), `geo_mean_ratio`, `lo` and `hi`.
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    for disease, in_disease in curves.groupby("disease"):
+        by_tier = {
+            tier: in_disease[in_disease["surrogate_tier"] == tier] for tier in SUBGROUP_TIERS
+        }
+        n_reps = in_disease["repetition"].nunique()
+        weights = rng.multinomial(n_reps, np.full(n_reps, 1 / n_reps), size=n_boot) / n_reps
+        groups = [
+            column.removeprefix("reference_risk ")
+            for column in in_disease.columns
+            if column.startswith("reference_risk ")
+        ]
+        group_estimates: dict[str, list[float]] = {tier: [] for tier in SUBGROUP_TIERS}
+        group_replicates: dict[str, list[np.ndarray]] = {tier: [] for tier in SUBGROUP_TIERS}
+        for group in [None, *groups]:
+            pool_n = in_disease["pool_size" if group is None else f"pool_n_{group}"].mean()
+            if pool_n < min_group_size:
+                continue
+            errors = {
+                (tier, name): _subgroup_error_matrix(by_tier[tier], name, group).to_numpy()
+                for tier in SUBGROUP_TIERS
+                for name in (method, BASELINE)
+            }
+            defined = np.all([np.isfinite(error) for error in errors.values()], axis=0)
+            n_labels = _subgroup_error_matrix(by_tier[SUBGROUP_TIERS[0]], BASELINE, group).columns
+            compared = defined.mean(axis=0) >= min_coverage
+            if not compared.any():
+                continue
+            defined = defined[:, compared]
+            errors = {key: error[:, compared] for key, error in errors.items()}
+
+            equal_weights = np.full((1, n_reps), 1 / n_reps)
+            for tier in SUBGROUP_TIERS:
+                method_errors, baseline_errors = errors[(tier, method)], errors[(tier, BASELINE)]
+                estimate = (
+                    _defined_log_mse(method_errors, defined, equal_weights)
+                    - _defined_log_mse(baseline_errors, defined, equal_weights)
+                ).mean()
+                replicates = (
+                    _defined_log_mse(method_errors, defined, weights)
+                    - _defined_log_mse(baseline_errors, defined, weights)
+                ).mean(axis=1)
+                if group is not None:
+                    group_estimates[tier].append(estimate)
+                    group_replicates[tier].append(replicates)
+                lo, hi = percentile_interval(replicates)
+                rows.append(
+                    {
+                        "disease": disease,
+                        "surrogate_tier": tier,
+                        "attribute": "" if group is None else group.split("=")[0],
+                        "group": OVERALL_GROUP if group is None else group,
+                        "pool_n": float(pool_n),
+                        "first_n_labels": int(n_labels[compared].min()),
+                        "n_budgets": int(compared.sum()),
+                        "geo_mean_ratio": float(np.exp(estimate)),
+                        "lo": float(np.exp(lo)),
+                        "hi": float(np.exp(hi)),
+                    }
+                )
+        for tier in SUBGROUP_TIERS:
+            if not group_estimates[tier]:
+                continue
+            lo, hi = percentile_interval(np.mean(group_replicates[tier], axis=0))
+            rows.append(
+                {
+                    "disease": disease,
+                    "surrogate_tier": tier,
+                    "attribute": "",
+                    "group": ALL_GROUPS,
+                    "geo_mean_ratio": float(np.exp(np.mean(group_estimates[tier]))),
+                    "lo": float(np.exp(lo)),
+                    "hi": float(np.exp(hi)),
+                }
+            )
+    return pd.DataFrame(rows)

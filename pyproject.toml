@@ -31,6 +31,7 @@ dependencies = [
     "remotezip>=0.12",
     "ruff",
     "scikit-learn",
+    "scipy>=1.18.1",
     "seaborn>=0.13.2",
     "torch",
     "torchcodec>=0.17.0",

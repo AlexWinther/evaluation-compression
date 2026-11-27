@@ -463,14 +463,81 @@ During AT, the MLflow tags `stage`, `AT.method`, and `AT.repetition` show
 progress. Risk and label-count metrics are logged after each method/repetition. Overall and subgroup reference metrics
 are logged after evaluation. Full AT curves remain available in the CSV artifact.
 
-#### Report tables and figures
+#### Tables and figures
 
-Two steps turn a finished AT run into the tables and figures of the report. Pass
-the run as its CSV, its JSON, or their shared stem:
+One recipe turns a finished experiment suite into every table and figure of the
+analysis:
 
 ```bash
-just pool-diagnostics reports/active-testing/AT_benchmarking/<run>
-just report-results reports/active-testing/AT_benchmarking/<run>
+just report-results reports/active-testing/thesis-experiments
+```
+
+It runs `python -m active_testing_benchmark.reporting` on the suite directory
+and writes everything under `<suite>/analysis/`. That directory is never
+searched for benchmark runs, so the recipe can be repeated on the same suite.
+Figures are saved as PDF and as 300 dpi PNG. The MSE ratio compares each method
+with uniform sampling at the same budget, and a ratio below one means the
+method beats uniform sampling.
+
+| Output | Contents |
+|---|---|
+| `ratio_table.tex` | Geometric-mean MSE ratio against uniform sampling (tabular only) |
+| `ratio_table.csv` | The same comparisons at full precision, with Holm-adjusted p-values |
+| `ratio_intervals` | Geometric-mean MSE ratio with its interval, for every disease and surrogate tier |
+| `ratio_curves_<tier>` | MSE ratio against budget with a simultaneous band, one figure per surrogate tier (`cheap`, `expensive`) |
+| `ase_rmse` | RMSE of ASE and uniform sampling against budget, with crossovers |
+| `ase_crossover.csv` | First budget from which uniform sampling stays better than ASE |
+| `friedman.csv` | Friedman test over repetitions, per disease and surrogate tier |
+| `friedman_without_ase.csv` | The same test without ASE |
+| `wilcoxon_vs_uniform.csv` | Wilcoxon signed-rank tests against uniform sampling, Holm-adjusted |
+| `band_ratio_table.tex`, `band_ratio_table.csv` | The ratio table within each budget band |
+| `band_ratio_intervals` | The ratio intervals per disease and budget band |
+| `surrogate_quality`, `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, against its surrogate diagnostics |
+| `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat` |
+| `subgroup_ratio_summary_<method>.csv` | The same subgroup comparisons at full precision |
+| `provenance.json` | Protocol, seed, git commit and mode of the suite (null when unknown) |
+
+Nothing is written outside the analysis directory unless `--report-dir` is
+given. It also copies every LaTeX table into `<DIR>/tables/` and every PDF
+figure into `<DIR>/results/`. Without a value it uses the report submodule's
+figures directory, `report/figures`, and fails before writing anything when
+that directory is missing:
+
+```bash
+just report-results reports/active-testing/thesis-experiments --report-dir
+```
+
+`--n-boot` and `--seed` set the bootstrap resamples and seed. They exist for
+fast smoke runs, and reported results use the defaults.
+
+The suite is loaded in one of two modes. Benchmark runs are identified by
+their setting (disease, surrogate kind, proxy kind and oracle noise), not by
+file name. In both modes loading fails, naming the offending file, when two
+benchmark runs share a setting or when a run's design (seed, repetitions, pool
+size, budget, pool sampling) differs from the other runs of its disease.
+
+- **Strict mode** applies when the suite directory holds an `invocation.json`.
+  `thesis-experiments-dev` writes this file before its first run and marks it
+  completed after its last, recording the protocol, seed, git commit and the
+  expected settings. Loading also fails when the suite is not marked
+  completed, when an expected setting has no benchmark run, or when a run's
+  seed differs from the recorded one.
+- **Legacy mode** applies to suites produced before `invocation.json` existed.
+  The settings found are taken as the expected ones, seeds only have to agree
+  within a disease, and a warning lists the skipped checks. Protocol, seed and
+  git commit are recorded as null in `provenance.json`, never guessed.
+
+`notebooks/reporting.ipynb` is a local, uncommitted notebook that loads a suite
+through the same package and shows the figures inline.
+
+#### Pool diagnostics
+
+`pool-diagnostics` is not part of the experiment suite and is not run by
+`thesis-experiments-dev` or read by `report-results`. Run it once per disease
+on a finished benchmark run in the results directory:
+
+```bash
+just pool-diagnostics reports/active-testing/thesis-experiments/<run>
 ```
 
 `pool-diagnostics` refits the run's surrogates from its seed and saves
@@ -478,33 +545,6 @@ just report-results reports/active-testing/AT_benchmarking/<run>
 the classifier's own holdout and on the evaluation pool, and how concentrated
 the classifier's loss is on the pool. The pool diagnostics use the pool labels,
 so they explain a finished run and must not inform choices made before it.
-
-`report-results` (`active_testing_benchmark/reporting.py`) writes the outputs
-below. The prefix defaults to the disease. The report expects one prefix per
-dataset and surrogate condition, `dr_forest`, `dr_resnet`, `glaucoma_forest`, and
-`glaucoma_resnet`, so pass it with `--prefix`. The report includes each table and
-figure once its file exists and shows a placeholder box until then.
-
-| Output | Content |
-|---|---|
-| `report/figures/results/<prefix>_rmse_curves.pdf` | RMSE against label budget, overall and per group |
-| `report/figures/tables/<prefix>_reference.tex` | Full-pool size, risk, and AUC per group |
-| `report/figures/tables/<prefix>_rmse.tex` | RMSE at selected budgets, lowest per column in bold |
-| `report/figures/tables/<prefix>_mse_ratio.tex` | MSE(uniform) / MSE(method) with paired bootstrap intervals |
-| `report/figures/tables/<prefix>_allocation.tex` | Mean labels per group at one budget |
-| `report/figures/tables/<prefix>_diagnostics.tex` | Surrogate diagnostics, when diagnostics are available |
-| `reports/active-testing/analysis/<prefix>_*.csv` | The same numbers at full precision |
-
-The `.tex` files hold only the `tabular`, so captions and labels stay in the
-report. Options choose the attributes (`--attributes gender race`), the RMSE
-table groups (`--table-targets overall gender=female race=black`), and the
-budgets. `--feature-experiment <csv>` adds one holdout column per feature
-extractor to the diagnostics table. The development DR tables that currently stand
-in for the final `dr_forest` results were made with:
-
-```bash
-just report-results reports/active-testing/AT_benchmarking/20261112-221743-817504-9561f439132f44b58b1ee66c27cca9b5 --table-targets overall gender=female race=black --feature-experiment reports/active-testing/diagnostics/dr-feature-experiment-at-dev.csv --prefix dr_forest
-```
 
 #### Overview diagram
 

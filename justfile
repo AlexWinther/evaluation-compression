@@ -70,8 +70,27 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
     # bash 3.2.
     extra_flags=("$@")
 
+    diseases=(dr glaucoma)
     noisy_oracle_levels=(0.01 0.02 0.03 0.05 0.075 0.1 0.15 0.2 0.3 0.5)
     model_noisy_oracle_levels=(0.05 0.1 0.2 0.4 0.6 0.8 1.0)
+
+    # Every setting run for each disease, as "surrogate proxy oracle_noise", in run order.
+    # The runs below and the expected settings in invocation.json both come from this
+    # list, so the two cannot disagree. The first setting is the expensive surrogate and
+    # proxy, the only run of a disease that may train the model under test and the deep
+    # ensemble. Then come the cheap surrogate and proxy, the oracle run (perfect surrogate
+    # and proxy), the noise <-> oracle sweep and the noise <-> model sweep.
+    settings=(
+        "resnet_ensemble resnet_ensemble 0"
+        "forest imagenet_probe 0"
+        "oracle oracle 0"
+    )
+    for noise in "${noisy_oracle_levels[@]}"; do
+        settings+=("noisy_oracle noisy_oracle $noise")
+    done
+    for noise in "${model_noisy_oracle_levels[@]}"; do
+        settings+=("model_noisy_oracle model_noisy_oracle $noise")
+    done
 
     # One seed for both diseases. It fixes the development split, the model
     # under test, the surrogates and the benchmark repetitions, so reporting it
@@ -84,8 +103,29 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
         echo "==> thesis-experiments-dev seed: $seed"
     fi
     # Every run of this invocation saves its curves and metadata here, so that one
-    # directory holds every result of the invocation.
+    # directory holds one experiment suite.
     echo "==> thesis-experiments-dev results: $results_dir"
+
+    # Describe the suite before the first run, so that a crashed suite is still described.
+    # This refuses a results directory that already holds files. An empty seed (a reused
+    # model without --seed) is recorded as null.
+    disease_flags=()
+    for disease in "${diseases[@]}"; do
+        disease_flags+=(--disease "$disease")
+    done
+    setting_flags=()
+    for setting in "${settings[@]}"; do
+        setting_flags+=(--setting "$setting")
+    done
+    uv run python -m active_testing_benchmark.experiments.suite_invocation start \
+        --results-dir "$results_dir" --seed "$seed" --git-commit "$(git rev-parse HEAD)" \
+        --protocol development \
+        --argument "repetitions=$repetitions" --argument "pool_size=$pool_size" \
+        --argument "budget=$budget" --argument "acquisition_batch_size=$acquisition_batch_size" \
+        --argument "checkpoint_dir=$checkpoint_dir" \
+        --argument "reuse_trained_model=$reuse_trained_model" \
+        "${disease_flags[@]}" "${setting_flags[@]}" \
+        -- ${extra_flags[@]+"${extra_flags[@]}"}
 
     # Flags shared by every run.
     common=(
@@ -106,32 +146,29 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
         first_run_model+=(--seed "$seed")
     fi
 
-    for disease in dr glaucoma; do
-        # Expensive surrogate and proxy (first run of the disease)
-        just experiment --disease "$disease" "${common[@]}" \
-            ${first_run_model[@]+"${first_run_model[@]}"} \
-            --surrogate resnet_ensemble --proxy resnet_ensemble
-
-        # Cheap surrogate and proxy
-        just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
-            --surrogate forest --proxy imagenet_probe --no-ase-refits
-
-        # Oracle run (perfect surrogate and proxy)
-        just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
-            --surrogate oracle --proxy oracle
-
-        # Noise <-> oracle sweep
-        for noise in "${noisy_oracle_levels[@]}"; do
-            just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
-                --surrogate noisy_oracle --proxy noisy_oracle --oracle-noise "$noise"
-        done
-
-        # Noise <-> model sweep
-        for noise in "${model_noisy_oracle_levels[@]}"; do
-            just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
-                --surrogate model_noisy_oracle --proxy model_noisy_oracle --oracle-noise "$noise"
+    for disease in "${diseases[@]}"; do
+        model_flags=(${first_run_model[@]+"${first_run_model[@]}"})
+        for setting in "${settings[@]}"; do
+            read -r surrogate proxy noise <<< "$setting"
+            # The cheap forest surrogates stay fixed, without ASE refits.
+            surrogate_flags=()
+            if [[ "$surrogate" == "forest" ]]; then
+                surrogate_flags+=(--no-ase-refits)
+            fi
+            just experiment --disease "$disease" "${common[@]}" \
+                ${model_flags[@]+"${model_flags[@]}"} \
+                --surrogate "$surrogate" --proxy "$proxy" --oracle-noise "$noise" \
+                ${surrogate_flags[@]+"${surrogate_flags[@]}"}
+            # Every later run of the disease reuses the model trained by its first run.
+            model_flags=(--reuse-trained-model)
         done
     done
+
+    # Only reached when every run succeeded, as set -e stops at the first failure.
+    uv run python -m active_testing_benchmark.experiments.suite_invocation complete \
+        --results-dir "$results_dir"
+    echo "==> thesis-experiments-dev completed. Produce the tables and figures with:"
+    echo "    just report-results \"$results_dir\""
 
 # Compare ResNet-18 and EfficientNet-B0 using the new training pipeline
 model-selection *args: requirements
@@ -153,8 +190,15 @@ surrogate-experiment *args: requirements
 pool-diagnostics run *args: requirements
     uv run python -m active_testing_benchmark.experiments.pool_diagnostics "$@"
 
-# Write the report tables and figures for one AT run (see active_testing_benchmark/reporting.py)
-report-results run *args: requirements
+# Write the tables and figures of an experiment suite under its analysis directory
+report-results *args: requirements
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The thesis suite is the default, also when only flags are given (for example
+    # `just report-results --n-boot 50`), so a leading flag is never taken as the suite.
+    if [[ $# -eq 0 || "$1" == -* ]]; then
+        set -- "reports/active-testing/thesis-experiments" "$@"
+    fi
     uv run python -m active_testing_benchmark.reporting "$@"
 
 # Render the report's overview diagram. mermaid-cli uses the system Chrome, since

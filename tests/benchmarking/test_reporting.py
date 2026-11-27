@@ -1,233 +1,679 @@
 import json
+import shutil
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from active_testing_benchmark import reporting
+from active_testing_benchmark.experiments.suite_invocation import complete_suite, start_suite
+from active_testing_benchmark.reporting import rank_tests, statistics
+from active_testing_benchmark.reporting.__main__ import main
+from active_testing_benchmark.reporting.suite import LegacySuiteWarning, load_suite
+from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
+
+METHODS = (
+    "UniformSampleMean",
+    "StratifiedSampleMeanProportional",
+    "StratifiedSampleMeanBalanced",
+    "KossenActiveTesting",
+    "PredictionPoweredActiveTesting",
+    "ActiveSurrogateEstimator",
+)
+SEEDS = {"dr": 11, "glaucoma": 22}
+# The surrogate and proxy kinds of each surrogate tier, plus an oracle surrogate and a noisy
+# one, which belong to no tier and appear only in the surrogate-quality figure.
+SUITE_SETTINGS = (
+    ("resnet_ensemble", "resnet_ensemble", 0.0),
+    ("forest", "imagenet_probe", 0.0),
+    ("oracle", "oracle", 0.0),
+    ("noisy_oracle", "noisy_oracle", 0.1),
+)
 
 
-def write_run(tmp_path, rows, metadata_extra=None, name="run"):
-    """Save a tiny benchmark run with two methods, two repetitions, and gender groups."""
-    metadata = {
-        "configuration": {"disease": "dr"},
-        "evaluation_size": 10,
-        "reference_metrics": {
-            "loss": 0.5,
-            "auc": 0.8,
-            "subgroup_metrics": {
-                "gender": {
-                    "female": {"n": 6, "loss": 0.4, "auc": 0.7},
-                    "male": {"n": 4, "loss": 0.65, "auc": None},
-                }
-            },
-        },
-        **(metadata_extra or {}),
+def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_noise, **design):
+    """Save a tiny benchmark run (curves CSV and metadata JSON) as `at_benchmarking` does.
+
+    Four repetitions at budgets 5 and 10 of a pool of 20. Uniform and the stratified methods
+    draw their errors from the disease seed alone, so they agree between the surrogate tiers as
+    they do in a real suite. Stratified rows also appear for a second attribute, which reporting ignores.
+    """
+    configuration = {
+        "disease": disease,
+        "surrogate_kind": surrogate_kind,
+        "proxy_kind": proxy_kind,
+        "oracle_noise": oracle_noise,
+        "seed": SEEDS[disease],
+        "repetitions": 4,
+        "pool_size": 20,
+        "budget": 10,
+        "pool_sampling": "class_stratified",
+        **design,
     }
-    pd.DataFrame(rows).to_csv(tmp_path / f"{name}.csv", index=False)
-    (tmp_path / f"{name}.json").write_text(json.dumps(metadata))
-    return tmp_path / name
-
-
-def curve_row(method, budget, repetition, risk, female, male, female_labels=None):
-    return {
-        "n_labels": budget,
-        "risk": risk,
-        "method": method,
-        "protected_attribute": "shared",
-        "risk_objective": "unweighted_cross_entropy",
-        "repetition": repetition,
-        "risk gender=female": female,
-        "risk gender=male": male,
-        "n_labels_gender=female": budget // 2 if female_labels is None else female_labels,
-        "n_labels_gender=male": budget - (budget // 2 if female_labels is None else female_labels),
+    tier_rng = np.random.default_rng([configuration["seed"], len(surrogate_kind)])
+    shared_rng = np.random.default_rng(configuration["seed"])
+    rows = []
+    for repetition in range(1, 5):
+        for method in METHODS:
+            stratified = method.startswith("Stratified")
+            surrogate_free = stratified or method == "UniformSampleMean"
+            rng = shared_rng if surrogate_free else tier_rng
+            for attribute in ("gender", "race") if stratified else ("shared",):
+                for n_labels in (5, 10):
+                    rows.append(
+                        {
+                            "n_labels": n_labels,
+                            "risk": 0.5 + rng.normal(scale=0.1),
+                            "method": method,
+                            "protected_attribute": attribute,
+                            "risk_objective": "unweighted_cross_entropy",
+                            "repetition": repetition,
+                            "seed": configuration["seed"],
+                            "pool_size": 20,
+                            "reference_risk": 0.5,
+                            # One subgroup, as large as the minimum mean group size.
+                            "risk gender=female": 0.4 + rng.normal(scale=0.1),
+                            "reference_risk gender=female": 0.4,
+                            "pool_n_gender=female": 20,
+                        }
+                    )
+    stem = f"{disease}-{surrogate_kind}-{oracle_noise}-{len(list(directory.glob('*.json')))}"
+    pd.DataFrame(rows).to_csv(directory / f"{stem}.csv", index=False)
+    diagnostics = {
+        "kossen_variance_gain": 1 + 10 * tier_rng.random(),
+        "ppat_proxy_correlation": tier_rng.random(),
     }
+    metadata = {"configuration": configuration, "surrogate_diagnostics": diagnostics}
+    (directory / f"{stem}.json").write_text(json.dumps(metadata))
+    return directory / stem
 
 
 @pytest.fixture
-def run_path(tmp_path):
-    rows = []
-    for budget in (2, 4):
-        # Uniform misses the overall risk by 0.2 and -0.2, Kossen by 0.1 and -0.1.
-        rows += [
-            curve_row("UniformSampleMean", budget, 1, 0.7, 0.4, np.nan, female_labels=budget),
-            curve_row("UniformSampleMean", budget, 2, 0.3, 0.4, 0.65),
-            curve_row("KossenActiveTesting", budget, 1, 0.6, 0.5, 0.65),
-            curve_row("KossenActiveTesting", budget, 2, 0.4, 0.3, 0.65),
-        ]
-    return write_run(tmp_path, rows)
+def suite_dir(tmp_path):
+    """A legacy experiment suite (no invocation.json) with a different seed per disease."""
+    directory = tmp_path / "suite"
+    directory.mkdir()
+    for disease in SEEDS:
+        for surrogate_kind, proxy_kind, oracle_noise in SUITE_SETTINGS:
+            write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_noise)
+    return directory
 
 
-def test_load_run_accepts_either_file_or_the_stem(run_path):
-    for path in (run_path, run_path.with_suffix(".csv"), run_path.with_suffix(".json")):
-        run = reporting.load_run(path)
-        assert run.disease == "dr"
-        assert run.methods == ["UniformSampleMean", "KossenActiveTesting"]
-        assert run.reference == {"overall": 0.5, "gender=female": 0.4, "gender=male": 0.65}
-        assert run.group_sizes["gender=male"] == 4
+def run_report(suite_dir):
+    with pytest.warns(LegacySuiteWarning):
+        main([str(suite_dir), "--n-boot", "50", "--seed", "1"])
 
 
-def test_load_run_treats_stratified_and_shared_methods_as_one_design(tmp_path):
-    rows = [
-        curve_row("UniformSampleMean", 2, 1, 0.7, 0.4, 0.6),
-        {**curve_row("StratifiedSampleMeanBalanced", 2, 1, 0.6, 0.4, 0.6),
-         "protected_attribute": "gender"},
-    ]
-    run = reporting.load_run(write_run(tmp_path, rows))
-    assert run.methods == ["UniformSampleMean", "StratifiedSampleMeanBalanced"]
+def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
+    # A copy of a benchmark run in the analysis directory must not count as a second one.
+    (suite_dir / "analysis").mkdir()
+    for path in suite_dir.glob("dr-forest-*"):
+        shutil.copy(path, suite_dir / "analysis" / path.name)
 
+    run_report(suite_dir)
 
-def test_load_run_keeps_one_objective_and_requires_one_design(tmp_path):
-    rows = [
-        curve_row("UniformSampleMean", 2, 1, 0.7, 0.4, 0.6),
-        {**curve_row("UniformSampleMean", 2, 1, 9.0, 9.0, 9.0), "risk_objective": "error_rate"},
-    ]
-    run = reporting.load_run(write_run(tmp_path, rows))
-    assert run.curves["risk"].tolist() == [0.7]
-
-    # The stratified method was run once per stratification attribute.
-    stratified = curve_row("StratifiedSampleMeanBalanced", 2, 1, 0.2, 0.4, 0.6)
-    rows += [
-        {**stratified, "protected_attribute": "gender"},
-        {**stratified, "risk": 0.1, "protected_attribute": "race"},
-    ]
-    path = write_run(tmp_path, rows, name="designs")
-    with pytest.raises(ValueError, match="Choose one protected attribute"):
-        reporting.load_run(path)
-    assert reporting.load_run(path, protected_attribute="race").curves["risk"].tolist() == [
-        0.7,
-        0.1,
-    ]
-
-
-def test_error_summary_measures_rmse_and_bias_and_counts_missing_estimates(run_path):
-    run = reporting.load_run(run_path)
-    summary = reporting.error_summary(run, ["overall", "gender=male"]).set_index(
-        ["target", "method", "budget"]
+    latex = (suite_dir / "analysis" / "ratio_table.tex").read_text()
+    assert latex.startswith(r"\begin{tabular}") and latex.rstrip().endswith(r"\end{tabular}")
+    table = pd.read_csv(suite_dir / "analysis" / "ratio_table.csv")
+    # Per disease: two surrogate-free methods once, three surrogate methods in two tiers.
+    assert len(table) == 2 * (2 + 3 * 2)
+    assert set(table["surrogate_tier"]) == {"none", "cheap", "expensive"}
+    band_latex = (suite_dir / "analysis" / "band_ratio_table.tex").read_text()
+    assert band_latex.startswith(r"\begin{tabular}")
+    band_table = pd.read_csv(suite_dir / "analysis" / "band_ratio_table.csv")
+    # The budget shares 0.25 and 0.5 fall in two of the three bands.
+    assert set(band_table["band"]) == {"11-25%", "26-50%"}
+    assert len(band_table) == 2 * len(table)
+    figures = (
+        "ratio_intervals",
+        "ratio_curves_cheap",
+        "ratio_curves_expensive",
+        "band_ratio_intervals",
+        "subgroup_ratio_intervals_kossen",
+        "subgroup_ratio_intervals_ppat",
+        "surrogate_quality",
     )
-    uniform = summary.loc["overall", "UniformSampleMean", 2]
-    assert uniform["rmse"] == pytest.approx(0.2)
-    assert uniform["bias"] == pytest.approx(0.0)
-    assert summary.loc["overall", "KossenActiveTesting", 4]["rmse"] == pytest.approx(0.1)
-    # The male estimate of the first uniform repetition is missing.
-    male = summary.loc["gender=male", "UniformSampleMean", 2]
-    assert male["missing"] == 1
-    assert male["rmse"] == pytest.approx(0.0)
-
-
-def test_errors_use_the_reference_of_each_resampled_pool(tmp_path):
-    # Each repetition evaluated its own pool, whose risk differs from the metadata's.
-    rows = [
-        {**curve_row("UniformSampleMean", 2, 1, 0.7, 0.4, 0.6), "reference_risk": 0.6,
-         "reference_risk gender=female": 0.5},
-        {**curve_row("UniformSampleMean", 2, 2, 0.3, 0.4, 0.6), "reference_risk": 0.2,
-         "reference_risk gender=female": np.nan},
-    ]
-    run = reporting.load_run(write_run(tmp_path, rows))
-    np.testing.assert_allclose(
-        reporting.estimation_errors(run, "UniformSampleMean", "overall", 2), [0.1, 0.1]
-    )
-    female = reporting.estimation_errors(run, "UniformSampleMean", "gender=female", 2)
-    assert female[0] == pytest.approx(-0.1)
-    # A group absent from a pool has no reference and stays missing.
-    assert np.isnan(female[1])
-    # Without the column, the frozen-pool reference from the metadata is used.
-    np.testing.assert_allclose(
-        reporting.estimation_errors(run, "UniformSampleMean", "gender=male", 2), [-0.05, -0.05]
-    )
-
-
-def test_mse_ratio_favors_the_method_with_smaller_errors_and_pairs_repetitions(run_path):
-    run = reporting.load_run(run_path)
-    ratios = reporting.mse_ratios(run, ["overall", "gender=male"], [2], n_bootstrap=200)
-    overall = ratios[ratios["target"] == "overall"].iloc[0]
-    assert overall["method"] == "KossenActiveTesting"
-    assert overall["ratio"] == pytest.approx(4.0)
-    assert overall["low"] <= overall["ratio"] <= overall["high"]
-    # Only the second repetition has a male estimate for both methods.
-    assert ratios[ratios["target"] == "gender=male"].iloc[0]["pairs"] == 1
-
-
-def test_label_allocation_averages_labels_per_group(run_path):
-    run = reporting.load_run(run_path)
-    allocation = reporting.label_allocation(run, 4, ["gender=female", "gender=male"])
-    assert allocation.loc["UniformSampleMean"].tolist() == [3.0, 1.0]
-    assert allocation.loc["KossenActiveTesting"].tolist() == [2.0, 2.0]
-
-
-def test_rmse_table_marks_the_lowest_error_per_column(run_path):
-    run = reporting.load_run(run_path)
-    summary = reporting.error_summary(run, ["overall"])
-    table = reporting.rmse_table(summary, ["overall"], [2, 4])
-    assert table.startswith(r"\begin{tabular}{lrr}")
-    assert r"Kossen & \textbf{0.100} & \textbf{0.100} \\" in table
-    assert r"Uniform & 0.200 & 0.200 \\" in table
-
-
-def test_diagnostics_table_shows_model_rows_once_across_holdout_columns():
-    holdout = {
-        "Pixels": {
-            "kossen_score_spearman": -0.15,
-            "ase_relative_bias": 1.38,
-            "oracle_variance_gain": 369.3,
-            "kossen_error_auc": None,
-        },
-        "Ensemble": {
-            "kossen_score_spearman": 0.1,
-            "ase_relative_bias": 0.89,
-            "oracle_variance_gain": 369.3,
-        },
+    for figure in figures:
+        for suffix in (".pdf", ".png"):
+            assert (suite_dir / "analysis" / f"{figure}{suffix}").stat().st_size > 0
+    for method in ("kossen", "ppat"):
+        subgroups = pd.read_csv(suite_dir / "analysis" / f"subgroup_ratio_summary_{method}.csv")
+        # Per disease and tier: the overall risk, the one subgroup and the mean over groups.
+        assert len(subgroups) == 2 * 2 * 3
+        assert "gender=female" in set(subgroups["group"])
+    for suffix in (".pdf", ".png"):
+        assert (suite_dir / "analysis" / f"ase_rmse{suffix}").stat().st_size > 0
+    for name in ("ase_crossover", "friedman", "friedman_without_ase", "wilcoxon_vs_uniform"):
+        # One row per disease and tier, and the Wilcoxon table one per non-uniform method too.
+        rows = 2 * 2 * (5 if name == "wilcoxon_vs_uniform" else 1)
+        assert len(pd.read_csv(suite_dir / "analysis" / f"{name}.csv")) == rows
+    # Every output by name, and nothing else besides the copied benchmark run.
+    copied_run = {path.name for path in suite_dir.glob("dr-forest-*")}
+    outputs = {path.name for path in (suite_dir / "analysis").iterdir()} - copied_run
+    tables = ("ratio_table", "band_ratio_table")
+    assert outputs == {
+        *(f"{table}.{suffix}" for table in tables for suffix in ("tex", "csv")),
+        *(f"{figure}.{suffix}" for figure in (*figures, "ase_rmse") for suffix in ("pdf", "png")),
+        "ase_crossover.csv",
+        "friedman.csv",
+        "friedman_without_ase.csv",
+        "wilcoxon_vs_uniform.csv",
+        "subgroup_ratio_summary_kossen.csv",
+        "subgroup_ratio_summary_ppat.csv",
+        "surrogate_quality.csv",
+        "provenance.json",
     }
-    pool = {"kossen_score_spearman": 0.06, "ase_relative_bias": 0.75, "oracle_variance_gain": 425}
-    table = reporting.diagnostics_table(holdout, pool, {"Pixels": 0.635})
-    assert r"Kossen score Spearman & $-0.15$ & 0.10 & 0.06 \\" in table
-    assert r"\acrshort{ase} relative bias & +138\% & +89\% & +75\% \\" in table
-    assert r"Oracle variance gain & \multicolumn{2}{c}{369} & 425 \\" in table
-    assert r"Surrogate AUC & 0.64 & -- & -- \\" in table
-    assert r"Kossen error AUC & -- & -- & -- \\" in table
 
 
-def test_write_report_writes_every_table_and_the_figure(tmp_path, run_path):
-    diagnostics = {"kossen_score_spearman": 0.1, "oracle_variance_gain": 10.0}
-    run_path = write_run(
-        run_path.parent,
-        pd.read_csv(run_path.with_suffix(".csv")).to_dict("records"),
-        {"surrogate_diagnostics": diagnostics},
-        name="with_diagnostics",
+def test_surrogate_quality_relates_every_benchmark_run_to_its_surrogate_diagnostics(suite_dir):
+    run_report(suite_dir)
+
+    quality = pd.read_csv(suite_dir / "analysis" / "surrogate_quality.csv")
+    # Every benchmark run of the suite (both tiers, the oracle and the noisy oracle) once per
+    # surrogate-based sampling method, with the diagnostics recorded in its metadata.
+    assert len(quality) == 2 * len(SUITE_SETTINGS) * 2
+    assert set(quality["surrogate_kind"]) == {kind for kind, _, _ in SUITE_SETTINGS}
+    assert set(quality["method"]) == {"KossenActiveTesting", "PredictionPoweredActiveTesting"}
+    oracle = quality[(quality["disease"] == "dr") & (quality["surrogate_kind"] == "oracle")]
+    metadata = json.loads(next(suite_dir.glob("dr-oracle-*.json")).read_text())
+    expected_gain = metadata["surrogate_diagnostics"]["kossen_variance_gain"]
+    assert oracle["kossen_variance_gain"].to_numpy() == pytest.approx([expected_gain] * 2)
+    assert (quality["lo"] <= quality["geo_mean_ratio"]).all()
+    assert (quality["geo_mean_ratio"] <= quality["hi"]).all()
+
+
+def test_surrogate_quality_summary_recovers_a_known_ratio_per_benchmark_run():
+    errors = estimation_errors(
+        stratified_scale_by_tier={"cheap": 1.0, "expensive": 1.0},
+        kossen_scale_by_tier={"cheap": 2.0, "expensive": 0.5},
     )
-    written = reporting.write_report(
-        run_path,
-        tmp_path / "figures",
-        tmp_path / "tables",
-        tmp_path / "data",
-        attributes=("gender",),
-        budgets=(2,),
-        rmse_budgets=(2, 4),
-        allocation_budget=2,
-        max_budget=4,
+    # Two benchmark runs told apart by their setting, as the oracle sweeps are.
+    errors = errors.assign(
+        surrogate_kind=errors["surrogate_tier"].map({"cheap": "forest", "expensive": "oracle"}),
+        proxy_kind="any",
+        oracle_noise=0.0,
     )
-    names = {path.name for path in written}
-    for table in ("reference", "rmse", "mse_ratio", "allocation", "diagnostics"):
-        assert f"dr_{table}.tex" in names
-    assert (tmp_path / "figures" / "dr_rmse_curves.pdf").stat().st_size > 0
-    reference = (tmp_path / "tables" / "dr_reference.tex").read_text()
-    # Groups are listed largest first, and a missing AUC is shown as a dash.
-    assert reference.index("Female") < reference.index("Male")
-    assert r"& Male & 4 & 0.650 & -- \\" in reference
-    # The default RMSE table targets are overall, the largest, and the smallest group.
-    assert r"{Overall}" in (tmp_path / "tables" / "dr_rmse.tex").read_text()
-    assert r"{Male}" in (tmp_path / "tables" / "dr_rmse.tex").read_text()
+    summary = statistics.surrogate_quality_summary(
+        errors, methods=("KossenActiveTesting",), n_boot=50, seed=0
+    )
+
+    rows = summary.set_index("surrogate_kind")
+    for kind, ratio in (("forest", 2.0), ("oracle", 0.5)):
+        assert rows.loc[kind, "geo_mean_ratio"] == pytest.approx(ratio)
+        assert rows.loc[kind, "lo"] == pytest.approx(ratio)
+        assert rows.loc[kind, "hi"] == pytest.approx(ratio)
 
 
-def test_write_report_skips_the_diagnostics_table_without_diagnostics(tmp_path, run_path):
-    written = reporting.write_report(
-        run_path,
-        tmp_path / "f",
-        tmp_path / "t",
-        tmp_path / "d",
-        attributes=("gender",),
-        budgets=(2,),
-        rmse_budgets=(2,),
-        allocation_budget=2,
+def test_holm_adjust_matches_hand_computed_values():
+    # Sorted: 0.005 * 4 = 0.02, 0.01 * 3 = 0.03, 0.03 * 2 = 0.06, 0.04 * 1 = 0.04 -> 0.06.
+    adjusted = statistics.holm_adjust(np.array([0.01, 0.04, 0.03, 0.005]))
+    np.testing.assert_allclose(adjusted, [0.03, 0.06, 0.06, 0.02])
+
+
+def test_holm_adjust_caps_adjusted_values_at_one():
+    np.testing.assert_allclose(statistics.holm_adjust(np.array([0.5, 0.6])), [1.0, 1.0])
+
+
+def estimation_errors(stratified_scale_by_tier, kossen_scale_by_tier):
+    """Squared errors of one disease at two budgets, in both surrogate tiers.
+
+    At budget 0.1 each method's error is a fixed multiple of uniform's error, and at budget
+    0.2 every method has uniform's error. The MSE ratios are then the multiple squared and 1,
+    so their geometric mean over the two budgets is the multiple itself.
+    """
+    rows = []
+    for tier in ("cheap", "expensive"):
+        scales = {
+            "UniformSampleMean": 1.0,
+            "StratifiedSampleMeanProportional": stratified_scale_by_tier[tier],
+            "KossenActiveTesting": kossen_scale_by_tier[tier],
+        }
+        for repetition in range(1, 6):
+            uniform_error = 0.1 * repetition
+            for method, scale in scales.items():
+                for budget in (0.1, 0.2):
+                    error = uniform_error * (scale if budget == 0.1 else 1.0)
+                    rows.append(
+                        {
+                            "disease": "dr",
+                            "surrogate_tier": tier,
+                            "repetition": repetition,
+                            "budget": budget,
+                            "method": method,
+                            "squared_error": error**2,
+                        }
+                    )
+    return pd.DataFrame(rows)
+
+
+def test_geo_mean_ratio_summary_recovers_a_known_ratio_and_merges_surrogate_free_methods():
+    errors = estimation_errors(
+        stratified_scale_by_tier={"cheap": 1.0, "expensive": 1.0},
+        kossen_scale_by_tier={"cheap": 2.0, "expensive": 0.5},
     )
-    assert "dr_diagnostics.tex" not in {path.name for path in written}
+    summary = statistics.geo_mean_ratio_summary(errors, n_boot=50, seed=0)
+
+    rows = summary.set_index(["method", "surrogate_tier"])
+    # The ratio is the same in every bootstrap replicate, so the interval collapses onto it
+    # and the p-value is the smallest one possible.
+    for tier, ratio in (("cheap", 2.0), ("expensive", 0.5)):
+        row = rows.loc[("KossenActiveTesting", tier)]
+        assert row["geo_mean_ratio"] == pytest.approx(ratio)
+        assert row["lo"] == pytest.approx(ratio)
+        assert row["hi"] == pytest.approx(ratio)
+        assert row["p"] == pytest.approx(1 / 50)
+    # Stratified sampling uses no surrogate, so it is kept once, with no tier.
+    stratified = rows.loc["StratifiedSampleMeanProportional"]
+    assert list(stratified.index) == [statistics.NO_SURROGATE_TIER]
+    assert stratified["geo_mean_ratio"].item() == pytest.approx(1.0)
+    # Holm over three comparisons with raw p-values 0.02, 0.02 and 1.
+    assert sorted(summary["p_holm"]) == pytest.approx([0.06, 0.06, 1.0])
+
+
+def test_geo_mean_ratio_summary_fails_when_surrogate_free_methods_differ_between_tiers():
+    errors = estimation_errors(
+        stratified_scale_by_tier={"cheap": 1.0, "expensive": 0.5},
+        kossen_scale_by_tier={"cheap": 1.0, "expensive": 1.0},
+    )
+    with pytest.raises(ValueError, match="StratifiedSampleMeanProportional"):
+        statistics.geo_mean_ratio_summary(errors, n_boot=50, seed=0)
+
+
+def subgroup_curves(kossen_scale):
+    """Curves of the shared rows of one disease in both tiers, with three reporting groups.
+
+    Kossen's error is `kossen_scale` times uniform's everywhere, so every MSE ratio is its
+    square. `gender=female` is defined at both budgets, `gender=male` at 5 labels only in the
+    first of ten repetitions (coverage 0.1), and `race=asian` is too small a group.
+    """
+    rows = []
+    for tier in ("cheap", "expensive"):
+        for repetition in range(1, 11):
+            for method, scale in (("UniformSampleMean", 1.0), ("KossenActiveTesting", kossen_scale)):
+                for n_labels in (5, 10):
+                    error = 0.1 * repetition * scale
+                    male_undefined = n_labels == 5 and repetition > 1
+                    rows.append(
+                        {
+                            "disease": "dr",
+                            "surrogate_tier": tier,
+                            "repetition": repetition,
+                            "n_labels": n_labels,
+                            "method": method,
+                            "pool_size": 100,
+                            "risk": 0.5 + error,
+                            "reference_risk": 0.5,
+                            "risk gender=female": 0.4 + error,
+                            "reference_risk gender=female": 0.4,
+                            "pool_n_gender=female": 60,
+                            "risk gender=male": np.nan if male_undefined else 0.6 + error,
+                            "reference_risk gender=male": 0.6,
+                            "pool_n_gender=male": 40,
+                            "risk race=asian": 0.3 + error,
+                            "reference_risk race=asian": 0.3,
+                            "pool_n_race=asian": statistics.MIN_GROUP_SIZE - 1,
+                        }
+                    )
+    return pd.DataFrame(rows)
+
+
+def test_subgroup_ratio_summary_recovers_a_known_ratio_and_applies_size_and_coverage_limits():
+    summary = statistics.subgroup_ratio_summary(
+        subgroup_curves(kossen_scale=0.5), "KossenActiveTesting", n_boot=50, seed=0
+    )
+
+    rows = summary.set_index(["surrogate_tier", "group"])
+    # The small race=asian group is left out.
+    shown = {statistics.OVERALL_GROUP, "gender=female", "gender=male", statistics.ALL_GROUPS}
+    assert set(summary["group"]) == shown
+    # Half the error is a quarter of the MSE, in every group and every bootstrap replicate.
+    for tier in ("cheap", "expensive"):
+        for group in shown:
+            row = rows.loc[(tier, group)]
+            assert row["geo_mean_ratio"] == pytest.approx(0.25)
+            assert (row["lo"], row["hi"]) == pytest.approx((0.25, 0.25))
+    # Men are compared only at 10 labels, where every repetition defines their risk.
+    male = rows.loc[("cheap", "gender=male")]
+    assert (male["first_n_labels"], male["n_budgets"], male["pool_n"]) == (10, 1, 40)
+    assert rows.loc[("cheap", "gender=female"), "n_budgets"] == 2
+
+
+ASE_BUDGETS = (0.1, 0.2, 0.3, 0.4)
+
+
+def errors_from_absolute_errors(absolute_errors_by_tier, repetitions=4):
+    """Squared errors of one disease where every repetition has the given absolute errors.
+
+    `absolute_errors_by_tier` maps a surrogate tier to each method's absolute error at the
+    `ASE_BUDGETS`. Every repetition repeats them, so the RMSE at a budget is that error.
+    """
+    rows = []
+    for tier, errors_by_method in absolute_errors_by_tier.items():
+        for repetition in range(1, repetitions + 1):
+            for method, absolute_errors in errors_by_method.items():
+                for budget, error in zip(ASE_BUDGETS, absolute_errors):
+                    rows.append(
+                        {
+                            "disease": "dr",
+                            "surrogate_tier": tier,
+                            "repetition": repetition,
+                            "budget": budget,
+                            "method": method,
+                            "squared_error": error**2,
+                        }
+                    )
+    return pd.DataFrame(rows)
+
+
+def test_ase_crossover_is_the_first_budget_from_which_uniform_stays_better():
+    uniform = (0.4, 0.2, 0.1, 0.05)
+    errors = errors_from_absolute_errors(
+        {
+            # ASE is worse than uniform from 0.3 on.
+            "cheap": {"UniformSampleMean": uniform, "ActiveSurrogateEstimator": (0.15,) * 4},
+            # ASE is worse at 0.3 only and better again at 0.4, so there is no crossover.
+            "expensive": {
+                "UniformSampleMean": uniform,
+                "ActiveSurrogateEstimator": (0.3, 0.05, 0.2, 0.01),
+            },
+        }
+    )
+    curves = statistics.rmse_curves(errors, n_boot=50, seed=0)
+    crossover = statistics.ase_crossover(curves).set_index("surrogate_tier")
+
+    assert crossover.loc["cheap", "crossover_budget"] == pytest.approx(0.3)
+    assert crossover.loc["cheap", "ase_rmse_at_crossover"] == pytest.approx(0.15)
+    assert crossover.loc["cheap", "uniform_rmse_smallest_budget"] == pytest.approx(0.4)
+    assert crossover.loc["cheap", "uniform_rmse_largest_budget"] == pytest.approx(0.05)
+    assert np.isnan(crossover.loc["expensive", "crossover_budget"])
+    assert crossover.loc["expensive", "ase_rmse_largest_budget"] == pytest.approx(0.01)
+
+
+def test_rank_tests_on_methods_ordered_the_same_way_in_every_repetition():
+    # In every repetition Kossen has half uniform's error and ASE twice it, so the ranks are
+    # 1, 2 and 3 everywhere. The differences grow with the repetition, so they have no ties.
+    scales = {"KossenActiveTesting": 0.5, "UniformSampleMean": 1.0, "ActiveSurrogateEstimator": 2.0}
+    rows = [
+        {
+            "disease": "dr",
+            "surrogate_tier": "cheap",
+            "repetition": repetition,
+            "budget": budget,
+            "method": method,
+            "squared_error": (scale * 0.01 * repetition * budget) ** 2,
+        }
+        for repetition in range(1, 7)
+        for budget in (0.1, 0.2)
+        for method, scale in scales.items()
+    ]
+    errors = pd.DataFrame(rows)
+    methods = list(scales)
+
+    friedman = rank_tests.friedman_test(errors, methods).iloc[0]
+    # Rank sums 6, 12 and 18 over n = 6 repetitions and k = 3 methods:
+    # 12 / (n k (k + 1)) * (6^2 + 12^2 + 18^2) - 3 n (k + 1) = 84 - 72 = 12.
+    assert friedman["n_reps"] == 6
+    assert friedman["chi2"] == pytest.approx(12.0)
+    assert friedman["kendall_w"] == pytest.approx(1.0)
+    assert friedman["mean_rank_KossenActiveTesting"] == pytest.approx(1.0)
+    assert friedman["mean_rank_ActiveSurrogateEstimator"] == pytest.approx(3.0)
+
+    wilcoxon = rank_tests.wilcoxon_vs_uniform(errors, methods).set_index("method")
+    assert wilcoxon.loc["KossenActiveTesting", "win_rate"] == pytest.approx(1.0)
+    assert wilcoxon.loc["ActiveSurrogateEstimator", "win_rate"] == pytest.approx(0.0)
+    assert wilcoxon.loc["KossenActiveTesting", "baseline_mean_rank"] == pytest.approx(2.0)
+    # Exact two-sided p-value with all six signs equal: 2 / 2^6. Holm over two tests doubles it.
+    assert list(wilcoxon["p"]) == pytest.approx([2 / 64, 2 / 64])
+    assert list(wilcoxon["p_holm"]) == pytest.approx([4 / 64, 4 / 64])
+
+
+
+
+def test_band_ratio_summary_with_one_band_over_every_budget_reproduces_the_overall_summary(
+    suite_dir,
+):
+    with pytest.warns(LegacySuiteWarning):
+        errors = suite_estimation_errors(load_suite(suite_dir))
+    overall = statistics.geo_mean_ratio_summary(errors, n_boot=200, seed=3)
+    banded = statistics.band_ratio_summary(errors, bands={"all": (0.0, 1.0)}, n_boot=200, seed=3)
+
+    assert set(banded["band"]) == {"all"}
+    pd.testing.assert_frame_equal(
+        banded.drop(columns=["band", "n_budgets"]), overall, check_like=True
+    )
+
+
+def test_band_ratio_summary_takes_the_ratio_within_each_band_and_holm_adjusts_over_all_bands():
+    # Kossen's MSE ratio is 4 at budget 0.1 and 1 at budget 0.2 (see `estimation_errors`).
+    errors = estimation_errors(
+        stratified_scale_by_tier={"cheap": 1.0, "expensive": 1.0},
+        kossen_scale_by_tier={"cheap": 2.0, "expensive": 2.0},
+    )
+    bands = {"low": (0.0, 0.15), "high": (0.15, 0.25)}
+    summary = statistics.band_ratio_summary(errors, bands=bands, n_boot=50, seed=0)
+
+    rows = summary.set_index(["method", "surrogate_tier", "band"])
+    for tier in ("cheap", "expensive"):
+        assert rows.loc[("KossenActiveTesting", tier, "low"), "geo_mean_ratio"] == pytest.approx(4)
+        assert rows.loc[("KossenActiveTesting", tier, "high"), "geo_mean_ratio"] == pytest.approx(1)
+    assert set(summary["n_budgets"]) == {1}
+    # Holm runs over the six comparisons of both bands together. Kossen in the low band has
+    # the smallest raw p-value, so it is multiplied by six.
+    kossen_low = rows.loc[("KossenActiveTesting", "cheap", "low")]
+    assert kossen_low["p"] == pytest.approx(1 / 50)
+    assert kossen_low["p_holm"] == pytest.approx(6 / 50)
+
+
+def test_report_fails_on_a_duplicate_setting_and_names_it(suite_dir):
+    write_benchmark_run(suite_dir, "glaucoma", "forest", "imagenet_probe", 0.0)
+
+    with pytest.raises(SystemExit, match="Duplicate setting disease=glaucoma surrogate_kind=forest"):
+        main([str(suite_dir), "--n-boot", "50"])
+    assert not (suite_dir / "analysis").exists()
+
+
+def test_report_fails_on_a_design_mismatch_within_a_disease_and_names_the_run(suite_dir):
+    run = write_benchmark_run(suite_dir, "dr", "noisy_oracle", "noisy_oracle", 0.2, budget=8)
+
+    with pytest.raises(SystemExit, match=f"{run.name}.json.*budget=8 vs 10"):
+        main([str(suite_dir), "--n-boot", "50"])
+
+
+def test_legacy_suite_with_a_seed_per_disease_succeeds_with_a_warning_listing_skipped_checks(
+    suite_dir,
+):
+    with pytest.warns(
+        LegacySuiteWarning, match="skipped:.*completed.*expected setting.*seed"
+    ) as record:
+        main([str(suite_dir), "--n-boot", "50"])
+    assert (suite_dir / "analysis" / "ratio_table.csv").exists()
+    # User-facing prose uses no semicolons, so the skipped checks are separated otherwise.
+    legacy_messages = [str(w.message) for w in record if w.category is LegacySuiteWarning]
+    assert legacy_messages and not any(";" in message for message in legacy_messages)
+
+
+def test_report_without_report_dir_writes_only_under_the_analysis_directory(suite_dir):
+    before = {path for path in suite_dir.parent.rglob("*") if path.is_file()}
+
+    run_report(suite_dir)
+
+    new_files = {path for path in suite_dir.parent.rglob("*") if path.is_file()} - before
+    assert new_files
+    assert all(path.parent == suite_dir / "analysis" for path in new_files)
+
+
+def test_report_dir_receives_every_latex_table_and_pdf_figure_and_nothing_else(
+    suite_dir, tmp_path
+):
+    report_dir = tmp_path / "report" / "figures"
+    report_dir.mkdir(parents=True)
+
+    with pytest.warns(LegacySuiteWarning):
+        main([str(suite_dir), "--n-boot", "50", "--report-dir", str(report_dir)])
+
+    # Every LaTeX table goes to tables/ and every PDF figure to results/, whatever its name.
+    analysis = suite_dir / "analysis"
+    expected = {
+        *(f"tables/{path.name}" for path in analysis.glob("*.tex")),
+        *(f"results/{path.name}" for path in analysis.glob("*.pdf")),
+    }
+    written = {
+        path.relative_to(report_dir).as_posix()
+        for path in report_dir.rglob("*")
+        if path.is_file()
+    }
+    assert {"tables/ratio_table.tex", "results/ratio_intervals.pdf"} <= expected
+    assert written == expected
+    assert (report_dir / "tables" / "ratio_table.tex").read_text() == (
+        analysis / "ratio_table.tex"
+    ).read_text()
+
+
+def test_missing_report_dir_fails_before_writing_and_says_the_submodule_is_missing(
+    suite_dir, tmp_path
+):
+    missing = tmp_path / "report" / "figures"
+
+    with pytest.raises(SystemExit, match="report submodule is not checked out"):
+        main([str(suite_dir), "--n-boot", "50", "--report-dir", str(missing)])
+    assert not (suite_dir / "analysis").exists()
+
+
+def test_legacy_suite_records_unknown_provenance_and_prints_a_summary(suite_dir, capsys):
+    run_report(suite_dir)
+
+    provenance = json.loads((suite_dir / "analysis" / "provenance.json").read_text())
+    assert provenance["mode"] == "legacy"
+    # A legacy suite has no invocation.json, so how it was produced is unknown, never guessed.
+    assert provenance["protocol"] is None
+    assert provenance["seed"] is None
+    assert provenance["git_commit"] is None
+    assert provenance["benchmark_runs"] == 2 * len(SUITE_SETTINGS)
+    assert provenance["bootstrap"] == {"n_boot": 50, "seed": 1}
+
+    output = capsys.readouterr().out
+    assert "protocol unknown" in output
+    assert f"{2 * len(SUITE_SETTINGS)} benchmark runs" in output
+    assert "legacy mode" in output
+    assert str(suite_dir / "analysis") in output
+
+
+STRICT_SEED = 42
+
+
+def start_strict_suite(directory, completed=True):
+    """Write the invocation.json of a suite expecting every `SUITE_SETTINGS` for both diseases.
+
+    Uses the ticket 07 helper that `thesis-experiments-dev` calls, so the schema is the real one.
+    """
+    start_suite(
+        results_dir=directory,
+        seed=STRICT_SEED,
+        git_commit="abc123",
+        protocol="development",
+        arguments={"repetitions": "4"},
+        extra_flags=[],
+        diseases=list(SEEDS),
+        settings=[
+            {"surrogate_kind": surrogate, "proxy_kind": proxy, "oracle_noise": noise}
+            for surrogate, proxy, noise in SUITE_SETTINGS
+        ],
+    )
+    if completed:
+        complete_suite(directory)
+
+
+@pytest.fixture
+def strict_suite_dir(tmp_path):
+    """A completed strict experiment suite where every benchmark run uses the recorded seed."""
+    directory = tmp_path / "strict-suite"
+    start_strict_suite(directory, completed=False)
+    for disease in SEEDS:
+        for surrogate_kind, proxy_kind, oracle_noise in SUITE_SETTINGS:
+            write_benchmark_run(
+                directory, disease, surrogate_kind, proxy_kind, oracle_noise, seed=STRICT_SEED
+            )
+    complete_suite(directory)
+    return directory
+
+
+def test_strict_suite_succeeds_without_a_legacy_warning_and_keeps_its_invocation(
+    strict_suite_dir,
+):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LegacySuiteWarning)
+        main([str(strict_suite_dir), "--n-boot", "50"])
+    assert (strict_suite_dir / "analysis" / "ratio_table.csv").exists()
+
+    suite = load_suite(strict_suite_dir)
+    assert suite.mode == "strict"
+    assert suite.invocation.seed == STRICT_SEED
+    assert suite.invocation.protocol == "development"
+    assert suite.invocation.git_commit == "abc123"
+
+
+def test_strict_suite_provenance_carries_the_values_from_invocation_json(strict_suite_dir):
+    main([str(strict_suite_dir), "--n-boot", "50"])
+
+    provenance = json.loads((strict_suite_dir / "analysis" / "provenance.json").read_text())
+    assert provenance["mode"] == "strict"
+    assert provenance["protocol"] == "development"
+    assert provenance["seed"] == STRICT_SEED
+    assert provenance["git_commit"] == "abc123"
+
+
+def test_legacy_suite_has_no_invocation(suite_dir):
+    with pytest.warns(LegacySuiteWarning):
+        suite = load_suite(suite_dir)
+    assert suite.mode == "legacy"
+    assert suite.invocation is None
+
+
+def test_strict_suite_not_marked_completed_fails(strict_suite_dir):
+    invocation_path = strict_suite_dir / "invocation.json"
+    invocation = json.loads(invocation_path.read_text())
+    invocation["completed"] = False
+    invocation_path.write_text(json.dumps(invocation))
+
+    with pytest.raises(SystemExit, match="not marked completed"):
+        main([str(strict_suite_dir), "--n-boot", "50"])
+    assert not (strict_suite_dir / "analysis").exists()
+
+
+def test_strict_suite_missing_an_expected_setting_fails_and_names_it(strict_suite_dir):
+    for path in strict_suite_dir.glob("glaucoma-*oracle-*"):
+        path.unlink()
+
+    with pytest.raises(
+        SystemExit, match="Missing expected setting disease=glaucoma surrogate_kind=noisy_oracle"
+    ) as error:
+        main([str(strict_suite_dir), "--n-boot", "50"])
+    # Both missing settings are named, separated without a semicolon.
+    assert "surrogate_kind=oracle " in str(error.value)
+    assert ";" not in str(error.value)
+
+
+def strict_suite_with_seeds(directory, seed_by_disease):
+    """A completed strict suite whose benchmark runs use the given seed for each disease."""
+    start_strict_suite(directory)
+    for disease, seed in seed_by_disease.items():
+        for surrogate_kind, proxy_kind, oracle_noise in SUITE_SETTINGS:
+            write_benchmark_run(
+                directory, disease, surrogate_kind, proxy_kind, oracle_noise, seed=seed
+            )
+    return directory
+
+
+def test_strict_suite_with_a_seed_per_disease_fails_and_names_the_run(tmp_path):
+    # Each disease is consistent on its own, which legacy mode would accept.
+    directory = strict_suite_with_seeds(tmp_path / "suite", {"dr": STRICT_SEED, "glaucoma": 7})
+
+    with pytest.raises(SystemExit, match=r"Seed mismatch: glaucoma-.*\.json .*seed=7.*seed=42"):
+        main([str(directory), "--n-boot", "50"])
+
+
+def test_strict_suite_whose_shared_seed_differs_from_the_recorded_one_fails(tmp_path):
+    directory = strict_suite_with_seeds(tmp_path / "suite", {"dr": 7, "glaucoma": 7})
+
+    with pytest.raises(SystemExit, match=r"Seed mismatch: dr-.*seed=7.*seed=42"):
+        main([str(directory), "--n-boot", "50"])

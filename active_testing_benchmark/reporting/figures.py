@@ -1,0 +1,686 @@
+"""Figures of the thesis analysis, saved as PDF for the report and 300 dpi PNG for slides."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+import matplotlib as mpl
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.ticker import PercentFormatter
+import numpy as np
+import pandas as pd
+import seaborn as sns
+
+from active_testing_benchmark.reporting import statistics
+from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
+from active_testing_benchmark.reporting.statistics import (
+    ALL_GROUPS,
+    ALPHA,
+    BASELINE,
+    NO_SURROGATE_TIER,
+    OVERALL_GROUP,
+)
+
+# Resolution of the PNG copies, which are meant for the presentation slides.
+PNG_DPI = 300
+# Width of a figure that spans the text width of the report, in inches.
+FULL_WIDTH = 7.5
+
+# One colour per disease, used where the panels or points are split by disease.
+DISEASE_COLORS = {"dr": "#2a78d6", "glaucoma": "#eb6834"}
+# Colour of methods without a surrogate, of annotations and of legend markers.
+NEUTRAL_COLOR = "#52514e"
+# Shading of the region where a method beats uniform sampling (a ratio below 1).
+BETTER_REGION_COLOR = "#f1f1f1"
+# Colour and line style per method. Orange and green are hard to tell apart with red-green
+# colour blindness, so the line style carries the identity as well.
+METHOD_STYLES = {
+    BASELINE: ("#0b0b0b", "-"),
+    "StratifiedSampleMeanProportional": ("#2a78d6", "--"),
+    "StratifiedSampleMeanBalanced": ("#1baf7a", ":"),
+    "KossenActiveTesting": ("#eb6834", "-"),
+    "PredictionPoweredActiveTesting": ("#008300", "--"),
+    "ActiveSurrogateEstimator": ("#6250d6", "-."),
+}
+# Ratio ticks shown on log axes, kept to those inside the axis limits.
+RATIO_TICKS = (0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 3, 4, 5)
+
+
+@dataclass(frozen=True)
+class TierStyle:
+    """How the points of one surrogate tier are drawn in every figure."""
+
+    # Marker of the tier's points: circles for a surrogate, squares for no surrogate.
+    marker: str
+    # Hollow markers (white face) tell the cheap tier from the filled expensive one.
+    hollow: bool
+    # Vertical offset from a method's or group's row in an interval plot, so the tiers of one
+    # row do not overlap.
+    offset: float
+
+
+TIER_STYLES = {
+    "cheap": TierStyle(marker="o", hollow=True, offset=0.17),
+    "expensive": TierStyle(marker="o", hollow=False, offset=-0.17),
+    NO_SURROGATE_TIER: TierStyle(marker="s", hollow=False, offset=0.0),
+}
+
+
+def tier_face_color(tier: str, color: str) -> str:
+    """Face colour of a tier's markers drawn in `color`: white when the tier is hollow."""
+    return "white" if TIER_STYLES[tier].hollow else color
+
+
+def tier_legend_handles(tiers: tuple[str, ...], ms: float) -> list[Line2D]:
+    """Legend markers of the surrogate tiers of an interval plot, in neutral colour."""
+    labels = {tier: f"{TIER_LABELS[tier]} surrogate ({tier})" for tier in TIER_LABELS}
+    labels[NO_SURROGATE_TIER] = "No surrogate"
+    return [
+        Line2D(
+            [], [], ls="", marker=TIER_STYLES[tier].marker, ms=ms, color=NEUTRAL_COLOR,
+            mfc=tier_face_color(tier, NEUTRAL_COLOR), label=labels[tier],
+        )
+        for tier in tiers
+    ]  # fmt: skip
+
+
+def draw_interval(
+    ax: Axes,
+    row: pd.Series,
+    y: float,
+    color: str,
+    size: dict[str, float],
+    alpha: float | None = None,
+    fontsize: float = 8,
+) -> None:
+    """Draw the geometric-mean MSE ratio of `row` with its interval at height `y` on `ax`.
+
+    The marker follows `TIER_STYLES`, and methods without a surrogate are drawn in
+    `NEUTRAL_COLOR` instead of `color`. `size` holds the `ms`, `lw` and `capsize` of the
+    errorbar. With `alpha`, the ratio is printed next to the interval when its Holm-adjusted
+    p-value is below `alpha`.
+    """
+    tier = row["surrogate_tier"]
+    if tier == NO_SURROGATE_TIER:
+        color = NEUTRAL_COLOR
+    ratio = row["geo_mean_ratio"]
+    ax.errorbar(
+        ratio, y, xerr=[[ratio - row["lo"]], [row["hi"] - ratio]],
+        fmt=TIER_STYLES[tier].marker, color=color, mfc=tier_face_color(tier, color),
+        zorder=3, **size,
+    )  # fmt: skip
+    if alpha is not None and row["p_holm"] < alpha:
+        left = ratio < 1
+        ax.annotate(
+            f"{ratio:.2f}", (row["lo"] if left else row["hi"], y),
+            xytext=(-4 if left else 4, 0), textcoords="offset points",
+            ha="right" if left else "left", va="center", fontsize=fontsize,
+        )  # fmt: skip
+
+
+# Methods of the ratio interval plot, from bottom to top. ASE is left out because its
+# ratios (1.3 to 3.8 on the development suite) would compress the axis for the others.
+RATIO_INTERVAL_METHODS = (
+    "StratifiedSampleMeanProportional",
+    "StratifiedSampleMeanBalanced",
+    "PredictionPoweredActiveTesting",
+    "KossenActiveTesting",
+)
+# Surrogate-based sampling methods drawn in the ratio curves.
+RATIO_CURVE_METHODS = ("KossenActiveTesting", "PredictionPoweredActiveTesting")
+# Columns of `statistics.ratio_curves` that bound each kind of band.
+RATIO_BAND_COLUMNS = {"pointwise": ("lo", "hi"), "simultaneous": ("sim_lo", "sim_hi")}
+
+
+@contextmanager
+def figure_style() -> Iterator[None]:
+    """Apply the shared figure style: seaborn's white axes in the paper context."""
+    style = {**sns.axes_style("white"), **sns.plotting_context("paper", font_scale=1.1)}
+    with mpl.rc_context(style):
+        yield
+
+
+def save_figure(figure: Figure, directory: Path, name: str) -> list[Path]:
+    """Write `<name>.pdf` and a `PNG_DPI` `<name>.png` into `directory`. Returns the paths."""
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = [directory / f"{name}.pdf", directory / f"{name}.png"]
+    figure.savefig(paths[0], bbox_inches="tight")
+    figure.savefig(paths[1], dpi=PNG_DPI, bbox_inches="tight")
+    return paths
+
+
+def present_diseases(frame: pd.DataFrame) -> list[str]:
+    """The diseases in `frame`, in the panel order of `DISEASE_LABELS`."""
+    return [disease for disease in DISEASE_LABELS if disease in set(frame["disease"])]
+
+
+def set_ratio_ticks(axis, lower: float, upper: float) -> None:
+    """Label a log ratio axis (`ax.xaxis` or `ax.yaxis`) with plain `RATIO_TICKS`."""
+    ticks = [tick for tick in RATIO_TICKS if lower <= tick <= upper]
+    axis.set_ticks(ticks, [f"{tick:g}" for tick in ticks])
+    axis.set_minor_locator(mpl.ticker.NullLocator())
+
+
+def label_better_region(ax: Axes, y: float, va: str) -> None:
+    """Write 'better than uniform' at height `y` (axes coordinates) on the left of `ax`."""
+    ax.text(
+        0.02,
+        y,
+        "better than uniform",
+        transform=ax.transAxes,
+        fontsize=7.5,
+        color=NEUTRAL_COLOR,
+        va=va,
+    )
+
+
+def ratio_interval_plot(
+    summary: pd.DataFrame,
+    methods: tuple[str, ...] = RATIO_INTERVAL_METHODS,
+    alpha: float = ALPHA,
+    figsize: tuple[float, float] = (FULL_WIDTH, 3.0),
+) -> Figure:
+    """Geometric-mean MSE ratio with its 95% interval, one panel per disease.
+
+    `summary` is the output of `statistics.geo_mean_ratio_summary`. Hollow circles are the
+    cheap surrogate tier, filled circles the expensive one, and grey squares the methods that
+    use no surrogate. Intervals are unadjusted, and the ratio is printed next to an interval
+    when its Holm-adjusted p-value is below `alpha`.
+    """
+    shown = summary[summary["method"].isin(methods)]
+    diseases = present_diseases(shown)
+    row_of = {method: i for i, method in enumerate(methods)}
+
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
+        x_min, x_max = shown["lo"].min() / 1.12, shown["hi"].max() * 1.05
+        for ax, disease in zip(axes, diseases):
+            ax.axvspan(x_min, 1, color=BETTER_REGION_COLOR, lw=0, zorder=0)
+            ax.axvline(1, color="black", lw=0.8, zorder=1)
+            for _, row in shown[shown["disease"] == disease].iterrows():
+                y = row_of[row["method"]] + TIER_STYLES[row["surrogate_tier"]].offset
+                size = {"ms": 6, "lw": 1.3, "capsize": 2.5}
+                draw_interval(ax, row, y, DISEASE_COLORS[disease], size, alpha)
+            ax.set_xscale("log")
+            ax.set_xlim(x_min, x_max)
+            set_ratio_ticks(ax.xaxis, x_min, x_max)
+            ax.set_yticks(range(len(methods)), [METHOD_LABELS[method] for method in methods])
+            ax.set_ylim(-0.6, len(methods) - 0.4)
+            ax.set_title(DISEASE_LABELS[disease], loc="left")
+            ax.set_xlabel("MSE relative to uniform sampling\n(geometric mean over budgets)")
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+        label_better_region(axes[0], 0.985, va="top")
+        handles = tier_legend_handles(("cheap", "expensive", NO_SURROGATE_TIER), ms=6)
+        figure.legend(
+            handles=handles, loc="lower center", ncol=3, frameon=False, bbox_to_anchor=(0.5, 0.98)
+        )
+        figure.tight_layout()
+    return figure
+
+
+def ratio_curve_plot(
+    curves: pd.DataFrame,
+    methods: tuple[str, ...] = RATIO_CURVE_METHODS,
+    band: str = "simultaneous",
+    figsize: tuple[float, float] = (FULL_WIDTH, 3.0),
+) -> Figure:
+    """MSE ratio against uniform sampling versus budget, one panel per disease.
+
+    `curves` holds the rows of `statistics.ratio_curves` for one surrogate tier. The shaded
+    area is the simultaneous 95% band by default, which covers a method's whole curve at
+    once, so the method beats uniform with 95% confidence at every budget where its band
+    lies below 1. `band="pointwise"` draws the per-budget intervals instead.
+    """
+    lo, hi = RATIO_BAND_COLUMNS[band]
+    shown = curves[curves["method"].isin(methods)].dropna(subset=["mse_ratio"])
+    diseases = present_diseases(shown)
+
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
+        y_min, y_max = shown[lo].min() / 1.05, shown[hi].max() * 1.05
+        for ax, disease in zip(axes, diseases):
+            ax.axhspan(y_min, 1, color=BETTER_REGION_COLOR, lw=0, zorder=0)
+            ax.axhline(1, color="black", lw=0.8, zorder=1)
+            for method in methods:
+                curve = shown[(shown["disease"] == disease) & (shown["method"] == method)]
+                curve = curve.sort_values("budget")
+                color, line_style = METHOD_STYLES[method]
+                ax.fill_between(
+                    curve["budget"], curve[lo], curve[hi], color=color, alpha=0.15, lw=0
+                )
+                ax.plot(
+                    curve["budget"], curve["mse_ratio"], color=color, ls=line_style, lw=1.6,
+                    label=METHOD_LABELS[method],
+                )  # fmt: skip
+            ax.set_yscale("log")
+            ax.set_ylim(y_min, y_max)
+            set_ratio_ticks(ax.yaxis, y_min, y_max)
+            ax.set_xlim(0, shown["budget"].max())
+            ax.xaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+            ax.set_title(DISEASE_LABELS[disease], loc="left")
+            ax.set_xlabel("Labelled share of the pool")
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+        axes[0].set_ylabel("MSE relative to uniform sampling")
+        label_better_region(axes[0], 0.03, va="bottom")
+        handles, labels = axes[0].get_legend_handles_labels()
+        figure.legend(
+            handles, labels, loc="lower center", ncol=len(methods), frameon=False,
+            bbox_to_anchor=(0.5, 0.98),
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
+# Ratio ticks of the band interval plot, sparse enough for a third of the text width.
+BAND_RATIO_TICKS = (0.3, 0.4, 0.5, 0.7, 1, 1.5, 2, 3)
+
+
+def band_ratio_interval_plot(
+    band_summary: pd.DataFrame,
+    methods: tuple[str, ...] = RATIO_INTERVAL_METHODS,
+    alpha: float = ALPHA,
+    figsize: tuple[float, float] = (FULL_WIDTH, 4.8),
+) -> Figure:
+    """The ratio interval plot per budget band: diseases in rows, bands in columns.
+
+    `band_summary` is the output of `statistics.band_ratio_summary`. Markers and labels are
+    as in `ratio_interval_plot`, and reading a row from left to right shows how a method
+    changes as more of the pool is labelled.
+    """
+    shown = band_summary[band_summary["method"].isin(methods)]
+    diseases = present_diseases(shown)
+    present_bands = set(shown["band"])
+    bands = [band for band in shown["band"].cat.categories if band in present_bands]
+    row_of = {method: i for i, method in enumerate(methods)}
+
+    with figure_style():
+        figure = Figure(figsize=figsize, layout="constrained")
+        figure.get_layout_engine().set(w_pad=0.1, h_pad=0.06)  # margins in inches
+        axes = figure.subplots(len(diseases), len(bands), sharex=True, sharey=True, squeeze=False)
+        x_min, x_max = shown["lo"].min() / 1.3, shown["hi"].max() * 1.05
+        for row_axes, disease in zip(axes, diseases):
+            for ax, band in zip(row_axes, bands):
+                ax.axvspan(x_min, 1, color=BETTER_REGION_COLOR, lw=0, zorder=0)
+                ax.axvline(1, color="black", lw=0.8, zorder=1)
+                in_panel = shown[(shown["disease"] == disease) & (shown["band"] == band)]
+                for _, row in in_panel.iterrows():
+                    y = row_of[row["method"]] + TIER_STYLES[row["surrogate_tier"]].offset
+                    size = {"ms": 5, "lw": 1.2, "capsize": 2}
+                    draw_interval(ax, row, y, DISEASE_COLORS[disease], size, alpha, fontsize=7.5)
+                ax.set_xscale("log")
+                ax.set_xlim(x_min, x_max)
+                # Fewer ticks than `RATIO_TICKS`, since three panels share the width.
+                ticks = [tick for tick in BAND_RATIO_TICKS if x_min <= tick <= x_max]
+                ax.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
+                ax.minorticks_off()
+                ax.set_yticks(range(len(methods)), [METHOD_LABELS[method] for method in methods])
+                ax.set_ylim(-0.6, len(methods) - 0.4)
+                ax.set_title(f"{DISEASE_LABELS[disease]}, {band}", loc="left", fontsize=9)
+                ax.tick_params(length=2)
+                sns.despine(ax=ax)
+        figure.supxlabel(
+            "MSE relative to uniform sampling\n"
+            "(geometric mean over the budgets of the band, a labelled share of the pool)",
+            fontsize=9.5,
+        )
+        handles = tier_legend_handles(("cheap", "expensive", NO_SURROGATE_TIER), ms=5)
+        # The constrained layout reserves room for the legend and the long row labels.
+        figure.legend(handles=handles, loc="outside upper center", ncol=3, frameon=False)
+    return figure
+
+
+def write_ratio_figures(
+    directory: Path, summary: pd.DataFrame, curves: pd.DataFrame
+) -> list[Path]:
+    """Write `ratio_intervals` and `ratio_curves_<tier>` for every surrogate tier."""
+    written = save_figure(ratio_interval_plot(summary), directory, "ratio_intervals")
+    for tier, tier_curves in curves.groupby("surrogate_tier"):
+        written += save_figure(ratio_curve_plot(tier_curves), directory, f"ratio_curves_{tier}")
+    return written
+
+
+# Line style of ASE per surrogate tier in the ASE RMSE figure.
+ASE_TIER_LINE_STYLES = {"cheap": "--", "expensive": "-"}
+# Symbols of the crossover markers in the panel notes: hollow (cheap) and filled (expensive).
+CROSSOVER_SYMBOLS = {"cheap": "○", "expensive": "●"}
+# RMSE ticks shown on the log axis of the ASE RMSE figure, kept to those inside the limits.
+RMSE_TICKS = (0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2, 0.3, 0.5)
+
+
+def ase_rmse_plot(
+    curves: pd.DataFrame,
+    crossover: pd.DataFrame,
+    figsize: tuple[float, float] = (FULL_WIDTH, 3.2),
+) -> Figure:
+    """RMSE of ASE (one line per surrogate tier) and of uniform sampling versus budget.
+
+    `curves` is the output of `statistics.rmse_curves` and `crossover` that of
+    `statistics.ase_crossover`. ASE is left out of the ratio figures because its error barely
+    changes with the budget. Uniform does not depend on the surrogate, so it is drawn once,
+    from the first tier. Hollow (cheap) and filled (expensive) markers show the crossover
+    budgets, which are also written in the corner of each panel. Bands are pointwise 95%
+    bootstrap intervals.
+    """
+    ase = statistics.ASE
+    crossover = crossover.set_index(["disease", "surrogate_tier"])
+    tiers = [tier for tier in TIER_LABELS if tier in set(curves["surrogate_tier"])]
+    shown = curves[curves["method"].isin([ase, BASELINE])]
+    diseases = present_diseases(shown)
+    ase_color = METHOD_STYLES[ase][0]
+    uniform_color = METHOD_STYLES[BASELINE][0]
+
+    def draw(ax: Axes, curve: pd.DataFrame, color: str, line_style: str) -> None:
+        curve = curve.sort_values("budget")
+        ax.fill_between(curve["budget"], curve["lo"], curve["hi"], color=color, alpha=0.15, lw=0)
+        ax.plot(curve["budget"], curve["rmse"], color=color, ls=line_style, lw=1.6)
+
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
+        y_min, y_max = shown["lo"].min() / 1.05, shown["hi"].max() * 1.05
+        for ax, disease in zip(axes, diseases):
+            in_disease = shown[shown["disease"] == disease]
+            uniform = in_disease[
+                (in_disease["method"] == BASELINE) & (in_disease["surrogate_tier"] == tiers[0])
+            ]
+            draw(ax, uniform, uniform_color, "-")
+            notes = ["Uniform is better from"]
+            for tier in tiers:
+                curve = in_disease[
+                    (in_disease["method"] == ase) & (in_disease["surrogate_tier"] == tier)
+                ]
+                draw(ax, curve, ase_color, ASE_TIER_LINE_STYLES[tier])
+                row = crossover.loc[(disease, tier)]
+                if pd.notna(row["crossover_budget"]):
+                    ax.plot(
+                        row["crossover_budget"], row["ase_rmse_at_crossover"], marker="o", ms=6,
+                        color=ase_color, mfc=tier_face_color(tier, ase_color), zorder=4,
+                    )  # fmt: skip
+                    notes.append(
+                        f"{CROSSOVER_SYMBOLS[tier]} {TIER_LABELS[tier].lower()}: "
+                        f"{row['crossover_budget']:.0%}"
+                    )
+            ax.text(
+                0.98, 0.97, "\n".join(notes), transform=ax.transAxes, ha="right", va="top",
+                fontsize=8, linespacing=1.4,
+            )  # fmt: skip
+            ax.set_yscale("log")
+            ax.set_ylim(y_min, y_max)
+            ticks = [tick for tick in RMSE_TICKS if y_min <= tick <= y_max]
+            ax.set_yticks(ticks, [f"{tick:g}" for tick in ticks])
+            ax.yaxis.set_minor_locator(mpl.ticker.NullLocator())
+            ax.set_xlim(0, shown["budget"].max())
+            ax.xaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+            ax.set_title(DISEASE_LABELS[disease], loc="left")
+            ax.set_xlabel("Labelled share of the pool")
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+        axes[0].set_ylabel("RMSE of the risk estimate")
+        handles = [Line2D([], [], color=uniform_color, lw=1.6, label="Uniform")]
+        handles += [
+            Line2D(
+                [], [], color=ase_color, lw=1.6, ls=ASE_TIER_LINE_STYLES[tier], marker="o", ms=6,
+                mfc=tier_face_color(tier, ase_color),
+                label=f"ASE, {TIER_LABELS[tier].lower()} ({tier})",
+            )
+            for tier in tiers
+        ]  # fmt: skip
+        figure.legend(
+            handles=handles, loc="lower center", ncol=len(handles), frameon=False,
+            bbox_to_anchor=(0.5, 0.98), handlelength=3.2,
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
+# Oracle sweeps of the surrogate-quality figure: surrogate kind -> (line style, legend label).
+# Each sweep is drawn as a line over its noise levels, starting at the noise-free oracle.
+ORACLE_SWEEPS = {
+    "noisy_oracle": ("-", "Noisy oracle"),
+    "model_noisy_oracle": ("--", "Model-noisy oracle"),
+}
+# One panel per surrogate-based sampling method, each against the holdout diagnostic that
+# predicts its MSE ratio: (method, diagnostic column, axis label, log x axis).
+SURROGATE_QUALITY_PANELS = (
+    (
+        "KossenActiveTesting",
+        "kossen_variance_gain",
+        "Uniform variance over acquisition variance\n(holdout, 1 = same as uniform)",
+        True,
+    ),
+    (
+        "PredictionPoweredActiveTesting",
+        "ppat_proxy_correlation",
+        "Correlation of proxy loss and true loss\n(holdout)",
+        False,
+    ),
+)
+# Candidate ticks of the log variance-ratio axis and of the insets around the real surrogates.
+VARIANCE_RATIO_TICKS = (1, 2, 5, 10, 20, 50, 100)
+INSET_LOG_TICKS = (0.8, 0.9, 1, 1.1, 1.2)
+INSET_LINEAR_TICKS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6)
+
+
+def _decade_ticks(axis, lower: float, upper: float) -> None:
+    """Label a log axis with every power of ten from below `lower` to above `upper`."""
+    exponents = range(int(np.floor(np.log10(lower))), int(np.ceil(np.log10(upper))) + 1)
+    ticks = [10.0**exponent for exponent in exponents]
+    axis.set_ticks(ticks, [f"{tick:g}" for tick in ticks])
+
+
+def _ticks_within(axis, candidates: tuple[float, ...], lower: float, upper: float) -> None:
+    ticks = [tick for tick in candidates if lower < tick < upper]
+    axis.set_ticks(ticks, [f"{tick:g}" for tick in ticks])
+
+
+def _draw_surrogate_quality(ax: Axes, shown: pd.DataFrame, x: str, diseases: list[str]) -> None:
+    """Oracle sweep lines, noise-free oracle stars and real-surrogate circles on `ax`."""
+    ax.axhline(1, color="black", lw=0.8, zorder=1)
+    for disease in diseases:
+        color = DISEASE_COLORS[disease]
+        in_disease = shown[shown["disease"] == disease]
+        oracle = in_disease[in_disease["surrogate_kind"] == "oracle"]
+        for kind, (line_style, _) in ORACLE_SWEEPS.items():
+            sweep = in_disease[in_disease["surrogate_kind"] == kind].sort_values("oracle_noise")
+            sweep = pd.concat([oracle, sweep])
+            ax.plot(
+                sweep[x], sweep["geo_mean_ratio"], color=color, ls=line_style, lw=1.2,
+                marker=".", ms=4, zorder=2,
+            )  # fmt: skip
+        ax.plot(
+            oracle[x], oracle["geo_mean_ratio"], marker="*", ms=10, ls="", color=color, zorder=3
+        )
+        for tier in TIER_LABELS:
+            real = in_disease[in_disease["surrogate_tier"] == tier]
+            ax.errorbar(
+                real[x], real["geo_mean_ratio"],
+                yerr=[real["geo_mean_ratio"] - real["lo"], real["hi"] - real["geo_mean_ratio"]],
+                fmt=TIER_STYLES[tier].marker, ms=7, color=color, mfc=tier_face_color(tier, color),
+                mec=color, mew=1.5, lw=1.2, capsize=2, zorder=4,
+            )  # fmt: skip
+
+
+def _surrogate_quality_inset(ax: Axes, shown: pd.DataFrame, x: str, log_x: bool) -> None:
+    """Enlarge the region of the real surrogates, which lie close together, in a corner."""
+    diseases = present_diseases(shown)
+    real = shown[shown["surrogate_tier"].isin(list(TIER_LABELS))]
+    if real.empty:
+        return
+    inset = ax.inset_axes([0.09, 0.08, 0.4, 0.4])
+    _draw_surrogate_quality(inset, shown, x, diseases)
+    inset.set_yscale("log")
+    y_min, y_max = real["lo"].min() / 1.06, real["hi"].max() * 1.06
+    inset.set_ylim(y_min, y_max)
+    set_ratio_ticks(inset.yaxis, y_min, y_max)
+    if log_x:
+        inset.set_xscale("log")
+        x_min, x_max = real[x].min() / 1.08, real[x].max() * 1.08
+        candidates = INSET_LOG_TICKS
+    else:
+        x_min, x_max = real[x].min() - 0.05, real[x].max() + 0.05
+        candidates = INSET_LINEAR_TICKS
+    inset.set_xlim(x_min, x_max)
+    _ticks_within(inset.xaxis, candidates, x_min, x_max)
+    inset.minorticks_off()
+    inset.tick_params(length=2, labelsize=7)
+    ax.indicate_inset_zoom(inset, edgecolor=NEUTRAL_COLOR, alpha=0.6)
+
+
+def surrogate_quality_plot(
+    quality: pd.DataFrame,
+    panels: tuple[tuple[str, str, str, bool], ...] = SURROGATE_QUALITY_PANELS,
+    figsize: tuple[float, float] = (FULL_WIDTH, 3.9),
+) -> Figure:
+    """Observed MSE ratio against a holdout surrogate diagnostic, one panel per method.
+
+    `quality` is `statistics.surrogate_quality_summary` joined with the diagnostics of each
+    benchmark run. Lines are the oracle sweeps, which start at the noise-free oracle (star),
+    so they show how the MSE ratio rises as the surrogate degrades. Circles with 95% intervals
+    are the real surrogates, hollow for the cheap tier and filled for the expensive one, and
+    each panel repeats their region enlarged in an inset. Colour is the disease.
+    """
+    diseases = present_diseases(quality)
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(1, len(panels), sharey=True, squeeze=False)[0]
+        for ax, (method, x, label, log_x) in zip(axes, panels):
+            shown = quality[quality["method"] == method].dropna(subset=[x])
+            _draw_surrogate_quality(ax, shown, x, diseases)
+            ax.set_yscale("log")
+            _decade_ticks(ax.yaxis, quality["lo"].min(), quality["hi"].max())
+            if log_x:
+                ax.set_xscale("log")
+                _ticks_within(ax.xaxis, VARIANCE_RATIO_TICKS, 0, shown[x].max() * 1.5)
+            ax.minorticks_off()
+            ax.set_title(METHOD_LABELS[method], loc="left")
+            ax.set_xlabel(label)
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+            _surrogate_quality_inset(ax, shown, x, log_x)
+        axes[0].set_ylabel("MSE relative to uniform sampling")
+        marker = {"ls": "", "color": NEUTRAL_COLOR}
+        handles = [
+            Line2D([], [], color=DISEASE_COLORS[d], lw=2, label=DISEASE_LABELS[d])
+            for d in diseases
+        ]
+        handles += [
+            Line2D([], [], color=NEUTRAL_COLOR, ls=style, lw=1.2, marker=".", ms=4, label=label)
+            for style, label in ORACLE_SWEEPS.values()
+        ]
+        handles += [
+            Line2D([], [], marker="*", ms=10, label="Noise-free oracle", **marker),
+            Line2D(
+                [], [], marker="o", ms=7, mfc="white", mew=1.5,
+                label=f"{TIER_LABELS['cheap']} (cheap)", **marker,
+            ),
+            Line2D(
+                [], [], marker="o", ms=7, mew=1.5, label=f"{TIER_LABELS['expensive']} (expensive)",
+                **marker,
+            ),
+        ]  # fmt: skip
+        figure.legend(
+            handles=handles, loc="lower center", ncol=4, frameon=False,
+            bbox_to_anchor=(0.5, 0.98), columnspacing=1.2,
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
+def write_surrogate_quality(directory: Path, quality: pd.DataFrame) -> list[Path]:
+    """Write `surrogate_quality.csv` and the `surrogate_quality` figure into `directory`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    csv_path = directory / "surrogate_quality.csv"
+    quality.to_csv(csv_path, index=False)
+    return [
+        csv_path,
+        *save_figure(surrogate_quality_plot(quality), directory, "surrogate_quality"),
+    ]
+
+
+# Labels of the protected attributes in the subgroup interval plot, in row order.
+ATTRIBUTE_LABELS = {
+    "gender": "Gender",
+    "race": "Race",
+    "age_group": "Age",
+    "ethnicity": "Ethnicity",
+    "language": "Language",
+    "maritalstatus": "Marital status",
+}
+
+
+def _group_label(group: str) -> str:
+    """'Gender: female' for the reporting group 'gender=female', other names unchanged."""
+    if "=" not in group:
+        return group
+    attribute, value = group.split("=")
+    return f"{ATTRIBUTE_LABELS.get(attribute, attribute)}: {value}"
+
+
+def subgroup_ratio_interval_plot(
+    summary: pd.DataFrame, figsize: tuple[float, float] | None = None
+) -> Figure:
+    """Subgroup MSE ratios with their 95% intervals, one row per group and a panel per disease.
+
+    `summary` is the output of `statistics.subgroup_ratio_summary` for one method. The
+    overall risk and the geometric mean over the shown groups come first, then the reporting
+    groups by attribute and by size. The numbers on the right of each panel are the mean
+    group sizes in a pool. Hollow circles are the cheap surrogate tier and filled circles the
+    expensive one, as in the ratio interval plot.
+    """
+    groups = summary[summary["attribute"] != ""].sort_values("pool_n", ascending=False)
+    attribute_order = {attribute: i for i, attribute in enumerate(ATTRIBUTE_LABELS)}
+    groups = groups.sort_values("attribute", key=lambda a: a.map(attribute_order), kind="stable")
+    order = [OVERALL_GROUP, ALL_GROUPS, *groups["group"].drop_duplicates()]
+    row_of = {group: len(order) - 1 - i for i, group in enumerate(order)}  # first row on top
+    diseases = present_diseases(summary)
+    figsize = figsize or (FULL_WIDTH, 1.0 + 0.3 * len(order))
+
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
+        x_min, x_max = summary["lo"].min() / 1.05, summary["hi"].max() * 1.05
+        for ax, disease in zip(axes, diseases):
+            color = DISEASE_COLORS[disease]
+            in_disease = summary[summary["disease"] == disease]
+            ax.axvspan(x_min, 1, color=BETTER_REGION_COLOR, lw=0, zorder=0)
+            ax.axvline(1, color="black", lw=0.8, zorder=1)
+            ax.axhline(row_of[ALL_GROUPS] - 0.5, color="#c8c8c8", lw=0.8)
+            for _, row in in_disease.iterrows():
+                y = row_of[row["group"]] + TIER_STYLES[row["surrogate_tier"]].offset
+                draw_interval(ax, row, y, color, {"ms": 5, "lw": 1.1, "capsize": 2})
+            ax.set_xscale("log")
+            ax.set_xlim(x_min, x_max)
+            set_ratio_ticks(ax.xaxis, x_min, x_max)
+            ax.set_yticks(range(len(order)), [_group_label(g) for g in reversed(order)])
+            ax.set_ylim(-0.6, len(order) - 0.4)
+            ax.set_title(DISEASE_LABELS[disease], loc="left")
+            ax.set_xlabel("MSE relative to uniform sampling\n(geometric mean over budgets)")
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+            # Mean group size in a pool, on the right edge of the panel.
+            sizes = in_disease.dropna(subset=["pool_n"]).drop_duplicates("group")
+            sizes = sizes[sizes["group"] != OVERALL_GROUP]
+            size_axis = ax.twinx()
+            size_axis.set_ylim(ax.get_ylim())
+            size_axis.set_yticks(
+                [row_of[g] for g in sizes["group"]], [f"{n:.0f}" for n in sizes["pool_n"]]
+            )
+            size_axis.tick_params(length=0, labelsize=7.5, colors=NEUTRAL_COLOR)
+            sns.despine(ax=size_axis, left=True)
+            ax.text(
+                1.02, 1.0, "size", transform=ax.transAxes, fontsize=7.5, color=NEUTRAL_COLOR,
+                va="bottom",
+            )  # fmt: skip
+        handles = tier_legend_handles(("cheap", "expensive"), ms=5)
+        figure.legend(
+            handles=handles, loc="lower center", ncol=2, frameon=False, bbox_to_anchor=(0.5, 0.98)
+        )
+        figure.tight_layout()
+    return figure

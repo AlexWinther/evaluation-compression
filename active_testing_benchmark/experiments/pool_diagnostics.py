@@ -1,23 +1,4 @@
-"""Compute surrogate diagnostics for a finished benchmark run, including on its evaluation pool.
-
-The benchmark itself measures the surrogates only on the checkpoint-selection
-holdout, so that no evaluation label is used before acquisition. To explain a
-finished run, this script also measures them on the evaluation pool. This is a
-post hoc analysis: it uses the pool labels and must not inform choices made
-before the benchmark.
-
-The script refits the surrogates and proxy exactly as the run did, from the run's
-seed, and saves `<run>-diagnostics.json` next to the run with:
-
-    holdout   diagnostics on the holdout of the classifier's own training split
-    pool      diagnostics on the evaluation pool, with the run's surrogates
-    pool_loss how concentrated the classifier's loss is on the evaluation pool
-
-Runs made before the checkpoint seed was reused split the development data with a
-different seed than the classifier was trained with. Their holdout would then
-contain training images of the classifier, so the holdout diagnostics use
-surrogates fitted on the classifier's own split instead.
-"""
+"""Compute surrogate diagnostics for a finished benchmark run, including on its evaluation pool."""
 
 import argparse
 import json
@@ -42,7 +23,7 @@ from active_testing_benchmark.modeling.train import (
     fit_auxiliary_models,
     split_dataset,
 )
-from active_testing_benchmark.reporting import default_diagnostics_path, run_paths
+from active_testing_benchmark.reporting.suite import default_diagnostics_path, run_paths
 
 # The evaluation pool of each benchmark experiment, see `experiments.at_benchmarking`.
 POOL_SPLITS = {"AT_dev": "validation", "AT_final": "test"}

@@ -1,9 +1,4 @@
-"""Compare random forest image features on a held-out part of FairVision training data.
-
-With a target checkpoint, the experiment also runs the surrogate diagnostics for each
-extractor. These show whether a better feature extractor only raises the forest's AUC
-or also makes its predictions track the losses of the model under test.
-"""
+"""Compare random forest image features on a held-out part of FairVision training data."""
 
 import argparse
 from dataclasses import dataclass
@@ -234,7 +229,7 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        help="Also save the comparison as CSV, for example for active_testing_benchmark.reporting",
+        help="Also save the comparison as CSV, to keep it at full precision",
     )
     args = parser.parse_args()
     if args.target_checkpoint is not None:
