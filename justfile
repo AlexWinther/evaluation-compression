@@ -46,11 +46,12 @@ experiment *args: requirements
 [arg("repetitions", long)]
 [arg("pool_size", long="pool-size")]
 [arg("budget", long)]
-[arg("acquisition_batch_size", long)]
+[arg("acquisition_batch_size", long="acquisition-batch-size")]
 [arg("checkpoint_dir", long="checkpoint-dir")]
 [arg("reuse_trained_model", long="reuse-trained-model", value="true")]
 [arg("seed", long)]
-thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisition_batch_size="5" checkpoint_dir="models/final-dev" reuse_trained_model="false" seed="" *flags: requirements
+[arg("results_dir", long="results-dir")]
+thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisition_batch_size="5" checkpoint_dir="models/final-dev" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments" *flags: requirements
     #!/usr/bin/env bash
     # Stop at the first failing run, so later runs never reuse a stale or missing model.
     set -euo pipefail
@@ -62,8 +63,11 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
     checkpoint_dir="$5"
     reuse_trained_model="$6"
     seed="$7"
-    shift 7
+    results_dir="$8"
+    shift 8
     # Anything after `--` on the command line, passed unchanged to every run. The
+    # ${array[@]+...} form used below expands an empty array safely under set -u in
+    # bash 3.2.
     extra_flags=("$@")
 
     noisy_oracle_levels=(0.01 0.02 0.03 0.05 0.075 0.1 0.15 0.2 0.3 0.5)
@@ -79,46 +83,52 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
     if [[ -n "$seed" ]]; then
         echo "==> thesis-experiments-dev seed: $seed"
     fi
+    # Every run of this invocation saves its curves and metadata here, so that one
+    # directory holds every result of the invocation.
+    echo "==> thesis-experiments-dev results: $results_dir"
+
+    # Flags shared by every run.
+    common=(
+        --repetitions "$repetitions" --pool-size "$pool_size" --budget "$budget"
+        --checkpoint-dir "$checkpoint_dir" --acquisition-batch-size "$acquisition_batch_size"
+        --output-dir "$results_dir"
+        ${extra_flags[@]+"${extra_flags[@]}"}
+    )
+
+    # Only the first run of a disease, the expensive surrogate and proxy, may train the
+    # model under test and the deep ensemble. Unless the model is reused it is retrained.
+    # A seed can be given but must match the trained model when reusing.
+    first_run_model=()
+    if [[ "$reuse_trained_model" == "true" ]]; then
+        first_run_model+=(--reuse-trained-model)
+    fi
+    if [[ -n "$seed" ]]; then
+        first_run_model+=(--seed "$seed")
+    fi
 
     for disease in dr glaucoma; do
-        # Flags shared by every run per disease.
-        common=(
-            --disease "$disease" --repetitions "$repetitions" --pool-size "$pool_size" 
-            --budget "$budget" --checkpoint-dir "$checkpoint_dir"
-            --acquisition-batch-size "$acquisition_batch_size"
-            ${extra_flags[@]+"${extra_flags[@]}"}
-        )
-
-        # Only the first run of a disease retrains the model, unless instructed otherwise.
-        # A seat can be specified but must match the previously trained model if reusing it
-        first_run_model=()
-        if [[ "$reuse_trained_model" == "true" ]]; then
-            first_run_model+=(--reuse-trained-model)
-        fi
-        if [[ -n "$seed" ]]; then
-            first_run_model+=(--seed "$seed")
-        fi
-
         # Expensive surrogate and proxy (first run of the disease)
-        just experiment "${common[@]}" ${first_run_model[@]+"${first_run_model[@]}"} \
+        just experiment --disease "$disease" "${common[@]}" \
+            ${first_run_model[@]+"${first_run_model[@]}"} \
             --surrogate resnet_ensemble --proxy resnet_ensemble
 
         # Cheap surrogate and proxy
-        just experiment "${common[@]}" --reuse-trained-model \
+        just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
             --surrogate forest --proxy imagenet_probe --no-ase-refits
 
         # Oracle run (perfect surrogate and proxy)
-        just experiment "${common[@]}" --reuse-trained-model --surrogate oracle --proxy oracle
+        just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
+            --surrogate oracle --proxy oracle
 
         # Noise <-> oracle sweep
         for noise in "${noisy_oracle_levels[@]}"; do
-            just experiment "${common[@]}" --reuse-trained-model \
+            just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
                 --surrogate noisy_oracle --proxy noisy_oracle --oracle-noise "$noise"
         done
 
         # Noise <-> model sweep
         for noise in "${model_noisy_oracle_levels[@]}"; do
-            just experiment "${common[@]}" --reuse-trained-model \
+            just experiment --disease "$disease" "${common[@]}" --reuse-trained-model \
                 --surrogate model_noisy_oracle --proxy model_noisy_oracle --oracle-noise "$noise"
         done
     done

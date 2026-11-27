@@ -242,9 +242,18 @@ just thesis-experiments-dev --seed 1234567890 --checkpoint-dir models/reproducti
 Training on a GPU or on MPS is not fully deterministic, so a repeated run has
 the same splits and seeds but may not give bit-identical models.
 
+Every run saves its curves CSV and metadata JSON to one results directory,
+`reports/active-testing/thesis-experiments` by default, so every result of one
+invocation is in one place. Choose another with `--results-dir`, for
+example one per reproduction:
+
+```bash
+just thesis-experiments-dev --seed 1234567890 --results-dir reports/active-testing/reproduction
+```
+
 The recipe also has the named options `--repetitions`, `--pool-size`, `--budget`,
-`--checkpoint-dir` and `--reuse-trained-model`. To keep the checkpoints in
-`models/final-dev` and train nothing:
+`--acquisition-batch-size`, `--checkpoint-dir`, `--reuse-trained-model` and
+`--results-dir`. To keep the checkpoints in `models/final-dev` and train nothing:
 
 ```bash
 just thesis-experiments-dev --reuse-trained-model
