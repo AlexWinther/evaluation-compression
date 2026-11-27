@@ -43,6 +43,9 @@ from active_testing_benchmark.modeling.train import (
     stored_training_config,
 )
 
+# Where each run writes its <run_id>.csv and <run_id>.json unless told otherwise.
+DEFAULT_OUTPUT_DIR = PROJ_ROOT / "reports" / "active-testing" / "AT_benchmarking"
+
 
 def save_results(curves, metadata, output_dir):
     """Save a uniquely identified CSV and JSON sidecar without overwriting prior runs."""
@@ -95,7 +98,7 @@ def _run_experiment(
     checkpoint_path: Path,
     reuse_trained_model: bool = False,
     *,
-    output_dir: Path = PROJ_ROOT / "reports" / "active-testing" / "AT_benchmarking",
+    output_dir: Path = DEFAULT_OUTPUT_DIR,
     experiment: str = "AT_dev",
     repetitions: int = 50,
     track: bool = True,
@@ -290,7 +293,7 @@ def run_dev_experiment(
     training_config: TrainingConfig | None = None,
     device: str | None = None,
     data_root: Path = RAW_DATA_DIR / "fairvision",
-    output_dir: Path = PROJ_ROOT / "reports" / "active-testing" / "AT_benchmarking",
+    output_dir: Path = DEFAULT_OUTPUT_DIR,
     reuse_trained_model: bool = False,
     checkpoint_dir: Path = MODELS_DIR / "experiment",
     repetitions: int = 50,
@@ -364,7 +367,7 @@ def run_final_experiment(
     training_config: TrainingConfig | None = None,
     device: str | None = None,
     data_root: Path = RAW_DATA_DIR / "fairvision",
-    output_dir: Path = PROJ_ROOT / "reports" / "active-testing" / "AT_benchmarking",
+    output_dir: Path = DEFAULT_OUTPUT_DIR,
     reuse_trained_model: bool = False,
     checkpoint_dir: Path = MODELS_DIR / "experiment",
     repetitions: int = 25,
@@ -556,6 +559,12 @@ def main():
     )
     parser.add_argument("--checkpoint-dir", type=Path, default=MODELS_DIR / "experiment")
     parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help="Directory for the run's curves CSV and metadata JSON (default: %(default)s)",
+    )
+    parser.add_argument(
         "--no-mlflow", action="store_true", help="Run locally without MLflow tracking"
     )
     args = parser.parse_args()
@@ -606,6 +615,7 @@ def main():
         device=args.device,
         reuse_trained_model=args.reuse_trained_model,
         checkpoint_dir=args.checkpoint_dir,
+        output_dir=args.output_dir,
         track=not args.no_mlflow,
         repetitions=args.repetitions,
         ase_update_every=args.ase_update_every,

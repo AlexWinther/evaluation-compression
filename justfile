@@ -1,6 +1,9 @@
 # Forward recipe arguments to commands without shell interpolation.
 set positional-arguments
 
+# Optional local-only recipes, such as zotero-add (ignored by git)
+import? 'local.just'
+
 _list:
     just --list
 

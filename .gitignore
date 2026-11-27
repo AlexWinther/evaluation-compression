@@ -244,3 +244,6 @@ deploy/mlflow/backups/
 /notebooks/eda.ipynb
 /data/interim/proxy_features
 /diagrams/puppeteer-config.json
+
+# Local-only workflows (Zotero helper)
+/local.just

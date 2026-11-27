@@ -295,7 +295,9 @@ def test_cli_passes_checkpoint_selection_and_early_stopping(monkeypatch):
     arguments = ["experiment", "--checkpoint-metric", "validation_loss"]
     monkeypatch.setattr("sys.argv", arguments + ["--early-stopping-patience", "3"])
     calls = []
-    monkeypatch.setattr(experiment, "run_dev_experiment", lambda **kwargs: calls.append(kwargs) or {})
+    monkeypatch.setattr(
+        experiment, "run_dev_experiment", lambda **kwargs: calls.append(kwargs) or {}
+    )
 
     experiment.main()
 
@@ -545,8 +547,12 @@ def test_run_experiment_selects_columns_for_benchmark_and_metadata(
 
 @pytest.mark.parametrize(
     "pool_size,budget,expected_pool,expected_budget,sampling",
-    [(None, None, 4, 4, "fixed"), (3, None, 3, 3, "class_stratified"), (3, 2, 3, 2,
-     "class_stratified"), (None, 2, 4, 2, "fixed")],
+    [
+        (None, None, 4, 4, "fixed"),
+        (3, None, 3, 3, "class_stratified"),
+        (3, 2, 3, 2, "class_stratified"),
+        (None, 2, 4, 2, "fixed"),
+    ],
 )
 def test_run_experiment_forwards_the_pool_design_and_records_it(
     monkeypatch, tmp_path, pool_size, budget, expected_pool, expected_budget, sampling
@@ -563,7 +569,8 @@ def test_run_experiment_forwards_the_pool_design_and_records_it(
 
 
 @pytest.mark.parametrize(
-    "arguments,message", [({"pool_size": 5}, "pool_size"), ({"pool_size": 2, "budget": 3}, "budget")]
+    "arguments,message",
+    [({"pool_size": 5}, "pool_size"), ({"pool_size": 2, "budget": 3}, "budget")],
 )
 def test_run_experiment_rejects_a_pool_or_budget_beyond_the_split(
     monkeypatch, tmp_path, arguments, message
@@ -611,6 +618,27 @@ def test_cli_forwards_pool_size_and_budget(monkeypatch, final):
     monkeypatch.setattr(experiment, runner, lambda **kwargs: calls.append(kwargs) or {})
     experiment.main()
     assert (calls[0]["pool_size"], calls[0]["budget"]) == (1000, 300)
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_cli_forwards_the_output_dir(monkeypatch, tmp_path, final):
+    args = ["experiment", "--no-mlflow", "--output-dir", str(tmp_path / "thesis")]
+    monkeypatch.setattr("sys.argv", args + (["--FINAL"] if final else []))
+    calls = []
+    runner = "run_final_experiment" if final else "run_dev_experiment"
+    monkeypatch.setattr(experiment, runner, lambda **kwargs: calls.append(kwargs) or {})
+    experiment.main()
+    assert calls[0]["output_dir"] == tmp_path / "thesis"
+
+
+def test_cli_keeps_the_default_output_dir(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["experiment", "--no-mlflow"])
+    calls = []
+    monkeypatch.setattr(
+        experiment, "run_dev_experiment", lambda **kwargs: calls.append(kwargs) or {}
+    )
+    experiment.main()
+    assert calls[0]["output_dir"] == experiment.DEFAULT_OUTPUT_DIR
 
 
 @pytest.mark.parametrize(
