@@ -310,7 +310,7 @@ members log their training curves under `surrogate_ensemble/member_<k>/` in the
 run, so the classifier's own `training/` history stays separate.
 
 Both `--surrogate` and `--proxy` also accept three control conditions that read
-the true labels of the pool (`LabelOracle`). They show what the estimators gain
+the true labels of the pool (`OracleModel`). They show what the estimators gain
 from the best possible auxiliary model and how fast that gain is lost. They are
 never usable methods, since they need the labels that active testing saves.
 `--oracle-noise` sets the noise level of the two noisy kinds:

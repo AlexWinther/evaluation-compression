@@ -18,8 +18,8 @@ from tqdm.auto import tqdm
 from active_testing_benchmark.active_testing.surrogate import (
     ORACLE_KINDS,
     FrozenFeatureProbe,
-    LabelOracle,
     MeanProbabilityEnsemble,
+    OracleModel,
     RandomForestModule,
     TemperatureScaled,
     fit_temperature,
@@ -545,7 +545,7 @@ def fit_auxiliary_models(
     logistic-regression probe on frozen ImageNet features, mainly for development runs.
 
     The kinds in `ORACLE_KINDS` are control conditions that read the true labels (see
-    `LabelOracle`). They need no fitting, and `oracle_noise` sets their noise level. An
+    `OracleModel`). They need no fitting, and `oracle_noise` sets their noise level. An
     oracle surrogate is a single member, and `seeds` then holds its noise seed.
     """
     if surrogate_kind not in SURROGATE_KINDS + ORACLE_KINDS:
@@ -562,7 +562,7 @@ def fit_auxiliary_models(
         surrogates, seeds = fit_forest_ensemble(train, holdout, classes, config, device)
     elif surrogate_kind in ORACLE_KINDS:
         surrogates = (
-            LabelOracle(len(classes), surrogate_kind, oracle_noise, surrogate_oracle_seed),
+            OracleModel(len(classes), surrogate_kind, oracle_noise, surrogate_oracle_seed),
         )
         seeds = (surrogate_oracle_seed,)
     else:
@@ -572,7 +572,7 @@ def fit_auxiliary_models(
         proxy = MeanProbabilityEnsemble(ensemble[0])
     elif proxy_kind in ORACLE_KINDS:
         # PPAT uses the proxy's hard label, so the noisy grader returns its label.
-        proxy = LabelOracle(
+        proxy = OracleModel(
             len(classes), proxy_kind, oracle_noise, proxy_oracle_seed, hard_labels=True
         )
     else:

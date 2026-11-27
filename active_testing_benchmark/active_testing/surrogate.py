@@ -115,7 +115,7 @@ class ConstantClassSurrogate(nn.Module):
 ORACLE_KINDS = ("oracle", "noisy_oracle", "model_noisy_oracle")
 
 
-class LabelOracle(nn.Module):
+class OracleModel(nn.Module):
     """An auxiliary model that is given the true labels, as a positive control.
 
     The benchmark's real surrogates and proxies predict from the image. An oracle
@@ -210,7 +210,7 @@ class LabelOracle(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         raise RuntimeError(
-            "A LabelOracle cannot predict from inputs. Use log_probabilities with the "
+            "An OracleModel cannot predict from inputs. Use log_probabilities with the "
             "labels, as cache_pool_predictions and surrogate_diagnostics do."
         )
 

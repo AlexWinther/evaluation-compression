@@ -26,7 +26,7 @@ from active_testing_benchmark.active_testing.sota import (
     KOSSEN_RETRAINING_SCHEDULE,
     ActiveSurrogateEstimator,
 )
-from active_testing_benchmark.active_testing.surrogate import LabelOracle, RandomForestModule
+from active_testing_benchmark.active_testing.surrogate import OracleModel, RandomForestModule
 from active_testing_benchmark.benchmark import build_method_configs
 
 
@@ -684,8 +684,8 @@ def test_cached_oracles_are_built_from_the_pool_labels_and_model_outputs():
     pool = prepare_evaluation_pool(LabelledDataset(), "cpu", ["gender"])
     model = nn.Linear(2, 2)
     auxiliary = SimpleNamespace(
-        surrogates=(LabelOracle(2, "oracle"), LabelOracle(2, "model_noisy_oracle", 1.0)),
-        proxy=LabelOracle(2, "oracle", hard_labels=True),
+        surrogates=(OracleModel(2, "oracle"), OracleModel(2, "model_noisy_oracle", 1.0)),
+        proxy=OracleModel(2, "oracle", hard_labels=True),
     )
     index_pool, cached_model, cached = cache_pool_predictions(pool, model, auxiliary)
     indices = index_pool.X_pool
@@ -696,14 +696,14 @@ def test_cached_oracles_are_built_from_the_pool_labels_and_model_outputs():
         model_copy(indices).softmax(dim=1), cached_model(indices).softmax(dim=1), rtol=1e-4, atol=0
     )
     # The originals stay oracles, so another pool gets its own labels.
-    assert isinstance(auxiliary.surrogates[0], LabelOracle)
+    assert isinstance(auxiliary.surrogates[0], OracleModel)
 
 
 def test_oracle_auxiliaries_remove_the_estimation_error_of_ase_and_ppat():
     dataset = LabelledDataset(24)
     oracle = SimpleNamespace(
-        surrogates=(LabelOracle(2, "oracle"),),
-        proxy=LabelOracle(2, "oracle", hard_labels=True),
+        surrogates=(OracleModel(2, "oracle"),),
+        proxy=OracleModel(2, "oracle", hard_labels=True),
         surrogate_kind="oracle",
     )
     curves = run_small_benchmark(dataset, auxiliary=oracle, budget=8, repetitions=5)

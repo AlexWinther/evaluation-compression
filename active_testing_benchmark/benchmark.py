@@ -127,7 +127,7 @@ def build_method_configs(
     training data and there is no distribution shift. The ASE estimate is then
     constant ("ASE (const.)"). It has no effect on surrogates that are never refitted.
 
-    XWED needs at least two members. A single surrogate, such as a `LabelOracle`
+    XWED needs at least two members. A single surrogate, such as an `OracleModel`
     control, makes ASE acquire by expected loss instead. A fixed surrogate gives the
     same ASE estimate whatever is acquired, so this only changes which labels it reads.
     """

@@ -12,7 +12,7 @@ Random forest surrogates can be refitted during acquisition (ASE). For them the 
 holds the frozen image features instead of the forest's outputs, so a refitted forest
 still predicts from the same features it would have extracted from the images.
 
-A `LabelOracle` control cannot predict from images. Its cached outputs are computed
+An `OracleModel` control cannot predict from images. Its cached outputs are computed
 from the pool labels and the cached outputs of the model under test.
 """
 
@@ -23,7 +23,7 @@ import torch
 from torch import nn
 
 from active_testing_benchmark.active_testing.runner import EvaluationPool
-from active_testing_benchmark.active_testing.surrogate import LabelOracle, RandomForestModule
+from active_testing_benchmark.active_testing.surrogate import OracleModel, RandomForestModule
 
 
 class CachedOutputs(nn.Module):
@@ -91,7 +91,7 @@ def cache_pool_predictions(
     index_pool = replace(pool, X_pool=torch.arange(len(X), device=X.device))
     cached_model = CachedOutputs(predict_in_batches(model, X, batch_size))
 
-    def oracle_lookup(oracle: LabelOracle) -> CachedOutputs:
+    def oracle_lookup(oracle: OracleModel) -> CachedOutputs:
         log_probabilities = oracle.log_probabilities(
             pool.y_pool.cpu().numpy(), cached_model.outputs.double().numpy()
         )
@@ -103,7 +103,7 @@ def cache_pool_predictions(
         feature_lookups: dict[int, CachedOutputs] = {}
         cached_surrogates = []
         for surrogate in surrogates:
-            if isinstance(surrogate, LabelOracle):
+            if isinstance(surrogate, OracleModel):
                 cached_surrogates.append(oracle_lookup(surrogate))
             elif isinstance(surrogate, RandomForestModule):
                 key = id(surrogate.feature_extractor)
@@ -119,7 +119,7 @@ def cache_pool_predictions(
                 )
         cached_auxiliary.surrogates = tuple(cached_surrogates)
     proxy = getattr(auxiliary, "proxy", None)
-    if isinstance(proxy, LabelOracle):
+    if isinstance(proxy, OracleModel):
         cached_auxiliary.proxy = oracle_lookup(proxy)
     elif proxy is not None:
         cached_auxiliary.proxy = CachedOutputs(predict_in_batches(proxy, X, batch_size))

@@ -16,7 +16,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from active_testing_benchmark.active_testing.surrogate import LabelOracle
+from active_testing_benchmark.active_testing.surrogate import OracleModel
 
 
 def variance_gain(scores: np.ndarray, losses: np.ndarray, exploration: float = 0.2) -> float:
@@ -205,11 +205,11 @@ def surrogate_diagnostics(
         Plus every entry of `proxy_diagnostics` for the proxy.
     """
     model.eval()
-    # A LabelOracle control predicts from the labels, not from the images, so its
+    # An OracleModel control predicts from the labels, not from the images, so its
     # outputs are computed after the loop from the collected labels and logits.
     # Keyed by identity, so a module that is both a surrogate and the proxy runs once.
     image_modules = {
-        id(m): m for m in (*surrogates, proxy) if not isinstance(m, LabelOracle)
+        id(m): m for m in (*surrogates, proxy) if not isinstance(m, OracleModel)
     }.values()
     logits, labels = [], []
     outputs: dict[int, list[torch.Tensor]] = {id(module): [] for module in image_modules}
@@ -226,7 +226,7 @@ def surrogate_diagnostics(
     def probabilities(module: nn.Module) -> np.ndarray:
         # Softmax turns both logits and log-probabilities (the forests' outputs) into
         # probabilities. Members are averaged as in MeanProbabilityEnsemble.
-        if isinstance(module, LabelOracle):
+        if isinstance(module, OracleModel):
             module_outputs = torch.from_numpy(module.log_probabilities(labels, logits.numpy()))
         else:
             module_outputs = torch.cat(outputs[id(module)])
