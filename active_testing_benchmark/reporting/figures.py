@@ -266,7 +266,7 @@ def ratio_curve_plot(
             ax.set_xlim(0, shown["budget"].max())
             ax.xaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
             ax.set_title(DISEASE_LABELS[disease], loc="left")
-            ax.set_xlabel("Labelled share of the pool")
+            ax.set_xlabel("Labeled share of the pool")
             ax.tick_params(length=2)
             sns.despine(ax=ax)
         axes[0].set_ylabel("MSE relative to uniform sampling")
@@ -294,7 +294,7 @@ def band_ratio_interval_plot(
 
     `band_summary` is the output of `statistics.band_ratio_summary`. Markers and labels are
     as in `ratio_interval_plot`, and reading a row from left to right shows how a method
-    changes as more of the pool is labelled.
+    changes as more of the pool is labeled.
     """
     shown = band_summary[band_summary["method"].isin(methods)]
     diseases = present_diseases(shown)
@@ -329,7 +329,7 @@ def band_ratio_interval_plot(
                 sns.despine(ax=ax)
         figure.supxlabel(
             "MSE relative to uniform sampling\n"
-            "(geometric mean over the budgets of the band, a labelled share of the pool)",
+            "(geometric mean over the budgets of the band, a labeled share of the pool)",
             fontsize=9.5,
         )
         handles = tier_legend_handles(("cheap", "expensive", NO_SURROGATE_TIER), ms=5)
@@ -421,7 +421,7 @@ def ase_rmse_plot(
             ax.set_xlim(0, shown["budget"].max())
             ax.xaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
             ax.set_title(DISEASE_LABELS[disease], loc="left")
-            ax.set_xlabel("Labelled share of the pool")
+            ax.set_xlabel("Labeled share of the pool")
             ax.tick_params(length=2)
             sns.despine(ax=ax)
         axes[0].set_ylabel("RMSE of the risk estimate")

@@ -3,7 +3,9 @@ import shutil
 import warnings
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 from matplotlib.lines import AxLine
+from matplotlib.text import Text
 import numpy as np
 import pandas as pd
 from PIL import Image
@@ -262,6 +264,24 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "surrogate_quality.csv",
         "provenance.json",
     }
+
+
+def test_report_figures_use_american_spelling(suite_dir, monkeypatch):
+    # The thesis is written in American English, so every figure label must be too.
+    saved_texts = []
+    savefig = Figure.savefig
+
+    def recording_savefig(figure, *args, **kwargs):
+        saved_texts.extend(text.get_text() for text in figure.findobj(Text))
+        return savefig(figure, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", recording_savefig)
+
+    run_report(suite_dir)
+
+    assert saved_texts
+    british = [text for text in saved_texts if "labelled" in text.lower()]
+    assert british == []
 
 
 def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_settings(suite_dir):
