@@ -682,11 +682,14 @@ ATTRIBUTE_LABELS = {
 
 
 def _group_label(group: str) -> str:
-    """'Gender: female' for the reporting group 'gender=female', other names unchanged."""
+    """'Gender: Female' for the reporting group 'gender=female', other names unchanged.
+
+    The group is capitalized as in the tables, as race groups are proper nouns.
+    """
     if "=" not in group:
         return group
     attribute, value = group.split("=")
-    return f"{ATTRIBUTE_LABELS.get(attribute, attribute)}: {value}"
+    return f"{ATTRIBUTE_LABELS.get(attribute, attribute)}: {value.capitalize()}"
 
 
 # Count columns of the subgroup interval plot, left to right: the field of

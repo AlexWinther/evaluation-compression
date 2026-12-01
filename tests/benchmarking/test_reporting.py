@@ -856,6 +856,11 @@ def test_figure_style_lays_out_text_in_the_font_the_figures_are_drawn_in():
         assert findfont(font) == drawn
 
 
+def test_subgroup_group_labels_capitalize_the_group_like_the_tables():
+    assert figures._group_label("race=white") == "Race: White"
+    assert figures._group_label("gender=female") == "Gender: Female"
+    assert figures._group_label(statistics.OVERALL_GROUP) == statistics.OVERALL_GROUP
+
 
 # Labels per race group (White, Black, Asian) at 100 labels in the expensive tier, for the
 # two repetitions of `allocation_curves`.
