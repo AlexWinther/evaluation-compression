@@ -147,8 +147,10 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
             assert (suite_dir / "analysis" / f"{figure}{suffix}").stat().st_size > 0
     for method in ("kossen", "ppat"):
         subgroups = pd.read_csv(suite_dir / "analysis" / f"subgroup_ratio_summary_{method}.csv")
-        # Per disease and tier: the overall risk, the one subgroup and the mean over groups.
-        assert len(subgroups) == 2 * 2 * 3
+        # Per disease and tier: the one subgroup and the mean over groups. The overall risk is
+        # left out, since budgets of 5 and 10 labels are under the subgroup label threshold.
+        assert len(subgroups) == 2 * 2 * 2
+        assert statistics.OVERALL_GROUP not in set(subgroups["group"])
         assert "gender=female" in set(subgroups["group"])
     for suffix in (".pdf", ".png"):
         assert (suite_dir / "analysis" / f"ase_rmse{suffix}").stat().st_size > 0
@@ -395,18 +397,19 @@ def group_labels(group, tier, method, repetition, n_labels):
 def subgroup_curves(kossen_scale):
     """Curves of the shared rows of one disease in both tiers, with four reporting groups.
 
-    Kossen's error is `kossen_scale` times uniform's wherever a group has more than 15
-    labels, so every MSE ratio compared under the label threshold is its square. Where
-    `race=black` has 15 or fewer labels, Kossen's error is a hundred times uniform's instead,
-    which would move its ratio if those repetitions entered the MSE. `group_labels` gives the
-    label counts of each group.
+    The budgets are 10, 20, 40 and 60 labels, so the overall risk has 15 or fewer labels at the
+    first budget only. Kossen's error is `kossen_scale` times uniform's wherever a group has
+    more than 15 labels, so every MSE ratio compared under the label threshold is its square.
+    Where `race=black` has 15 or fewer labels, Kossen's error is a hundred times uniform's
+    instead, which would move its ratio if those repetitions entered the MSE. `group_labels`
+    gives the label counts of each group.
     """
     groups = {"gender=female": 0.4, "gender=male": 0.6, "race=asian": 0.3, "race=black": 0.2}
     rows = []
     for tier in ("cheap", "expensive"):
         for repetition in range(1, 11):
             for method, scale in (("UniformSampleMean", 1.0), ("KossenActiveTesting", kossen_scale)):
-                for n_labels in (20, 40, 60):
+                for n_labels in (10, 20, 40, 60):
                     error = 0.1 * repetition * scale
                     row = {
                         "disease": "dr",
@@ -452,11 +455,12 @@ def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_
             row = rows.loc[(tier, group)]
             assert row["geo_mean_ratio"] == pytest.approx(0.25)
             assert (row["lo"], row["hi"]) == pytest.approx((0.25, 0.25))
-    # Women have more than 15 labels from 40 labels on, and the overall risk is compared at
-    # every budget.
+    # Women have more than 15 labels from 40 labels on. The overall risk has the budget as its
+    # labels, so it is compared at every budget but the first, of 10 labels.
     female = rows.loc[("cheap", "gender=female")]
     assert (female["first_n_labels"], female["n_budgets"], female["pool_n"]) == (40, 2, 50)
-    assert rows.loc[("cheap", statistics.OVERALL_GROUP), "n_budgets"] == 3
+    overall = rows.loc[("cheap", statistics.OVERALL_GROUP)]
+    assert (overall["first_n_labels"], overall["n_budgets"]) == (20, 3)
     # Black patients are compared at 60 labels, averaging over the nine repetitions with more
     # than 15 labels, so the tenth repetition's large Kossen error leaves the ratio at 0.25.
     black = rows.loc[("expensive", "race=black")]

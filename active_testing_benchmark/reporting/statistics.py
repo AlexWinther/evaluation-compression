@@ -444,7 +444,8 @@ SUBGROUP_ATTRIBUTES = ("gender", "race")
 # tiers. With fewer labels a subgroup risk estimate is too noisy for its MSE ratio to say much
 # about the method. Seyyed-Kalantari et al. (2021) left out every subgroup with 15 or fewer
 # members as too unreliable, and we apply the same count to labelled members, because they are
-# what a subgroup estimate rests on. A group that never reaches the threshold drops out.
+# what a subgroup estimate rests on. A group that never reaches the threshold drops out. The
+# overall-risk row of the subgroup summary follows the same rule.
 SUBGROUP_LABEL_THRESHOLD = 15
 SUBGROUP_LABEL_COVERAGE = 0.9
 # Group names of the overall risk and of the geometric mean over the shown reporting groups.
@@ -490,14 +491,15 @@ def subgroup_ratio_summary(
 
     `curves` comes from `suite.subgroup_curves`: the `SHARED_GROUP` rows of both surrogate
     tiers, with `risk <group>`, `reference_risk <group>`, `n_labels_<group>` and
-    `pool_n_<group>` columns per reporting group. The overall risk is compared as well, at
-    every budget.
+    `pool_n_<group>` columns per reporting group. The overall risk is compared as well.
 
     A reporting group follows the label rule of ADR 0003. In one repetition and budget it
     counts when it has more than `label_threshold` acquired labels for both methods and both
     tiers. It is compared only at budgets where it counts in at least `label_coverage` of the
     repetitions, and the MSE at such a budget averages over the repetitions where it counts.
-    A group that never reaches the threshold is left out.
+    A group that never reaches the threshold is left out. The overall risk follows the same
+    rule, and since its acquired labels are the budget in every repetition, it is compared at
+    the budgets of more than `label_threshold` labels.
 
     One generator is drawn for all diseases, which are visited in sorted order. The bootstrap
     weights of a disease are shared by every group and both tiers, which keeps the
@@ -532,8 +534,12 @@ def subgroup_ratio_summary(
             }
             n_labels = _subgroup_error_matrix(by_tier[SUBGROUP_TIERS[0]], BASELINE, group).columns
             if group is None:
-                # The overall risk is estimated from every label, so every repetition counts.
-                counted = np.ones_like(errors[(SUBGROUP_TIERS[0], BASELINE)], dtype=bool)
+                # The overall risk rests on every acquired label, which is the budget itself, so
+                # the label rule keeps the same budgets in every repetition.
+                counted = np.broadcast_to(
+                    np.asarray(n_labels) > label_threshold,
+                    errors[(SUBGROUP_TIERS[0], BASELINE)].shape,
+                )
             else:
                 counted = np.all(
                     [
