@@ -373,6 +373,27 @@ def significance_direction(summary: pd.DataFrame, alpha: float = ALPHA) -> pd.Se
 SURROGATE_QUALITY_METHODS = ("KossenActiveTesting", "PredictionPoweredActiveTesting")
 # Columns of `suite.surrogate_quality_errors` that identify one benchmark run.
 RUN_KEYS = ["disease", "surrogate_kind", "proxy_kind", "oracle_noise"]
+# Suffixes of a variance diagnostic as the benchmark records it and as reporting shows it.
+VARIANCE_GAIN_SUFFIX = "_variance_gain"
+PREDICTED_VARIANCE_RATIO_SUFFIX = "_predicted_variance_ratio"
+
+
+def with_predicted_variance_ratios(table: pd.DataFrame) -> pd.DataFrame:
+    """Replace every `<name>_variance_gain` column by `<name>_predicted_variance_ratio`.
+
+    The benchmark records each variance diagnostic as a variance gain, the variance of one
+    uniform draw over that of one draw from the proposal (`active_testing.diagnostics`).
+    Reporting shows its inverse, the predicted variance ratio (see GLOSSARY.md), so that it
+    reads like the MSE ratio it predicts: below one means better than uniform sampling. The
+    columns keep their place and every other column is unchanged.
+    """
+    renamed = {
+        column: column.removesuffix(VARIANCE_GAIN_SUFFIX) + PREDICTED_VARIANCE_RATIO_SUFFIX
+        for column in table.columns
+        if column.endswith(VARIANCE_GAIN_SUFFIX)
+    }
+    inverted = table.assign(**{column: 1 / table[column] for column in renamed})
+    return inverted.rename(columns=renamed)
 
 
 def surrogate_quality_summary(

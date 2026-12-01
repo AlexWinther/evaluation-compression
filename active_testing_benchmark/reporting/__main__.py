@@ -85,6 +85,7 @@ def write_outputs(
     quality = statistics.surrogate_quality_summary(
         surrogate_quality_errors(suite), n_boot=n_boot, seed=seed
     ).merge(surrogate_diagnostics(suite), on=statistics.RUN_KEYS, how="left")
+    quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
     written += write_subgroup_outputs(suite, n_boot, seed)
     written.append(outputs.write_provenance(suite.analysis_dir, provenance))

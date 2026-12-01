@@ -2,12 +2,13 @@ import json
 import shutil
 import warnings
 
+from matplotlib.lines import AxLine
 import numpy as np
 import pandas as pd
 import pytest
 
 from active_testing_benchmark.experiments.suite_invocation import complete_suite, start_suite
-from active_testing_benchmark.reporting import rank_tests, statistics
+from active_testing_benchmark.reporting import figures, rank_tests, statistics
 from active_testing_benchmark.reporting.__main__ import main
 from active_testing_benchmark.reporting.suite import LegacySuiteWarning, load_suite
 from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
@@ -184,10 +185,61 @@ def test_surrogate_quality_relates_every_benchmark_run_to_its_surrogate_diagnost
     assert set(quality["method"]) == {"KossenActiveTesting", "PredictionPoweredActiveTesting"}
     oracle = quality[(quality["disease"] == "dr") & (quality["surrogate_kind"] == "oracle")]
     metadata = json.loads(next(suite_dir.glob("dr-oracle-*.json")).read_text())
-    expected_gain = metadata["surrogate_diagnostics"]["kossen_variance_gain"]
-    assert oracle["kossen_variance_gain"].to_numpy() == pytest.approx([expected_gain] * 2)
+    # The recorded variance gain is reported as its inverse, the predicted variance ratio.
+    expected_ratio = 1 / metadata["surrogate_diagnostics"]["kossen_variance_gain"]
+    assert oracle["kossen_predicted_variance_ratio"].to_numpy() == pytest.approx(
+        [expected_ratio] * 2
+    )
+    assert not any(column.endswith("variance_gain") for column in quality.columns)
     assert (quality["lo"] <= quality["geo_mean_ratio"]).all()
     assert (quality["geo_mean_ratio"] <= quality["hi"]).all()
+
+
+def test_surrogate_quality_figure_plots_the_predicted_variance_ratio_against_the_identity():
+    rows = []
+    for kind, tier, ratio, correlation in (
+        ("oracle", None, 0.01, 1.0),
+        ("forest", "cheap", 1.1, 0.2),
+        ("resnet_ensemble", "expensive", 0.9, 0.3),
+    ):
+        for method in statistics.SURROGATE_QUALITY_METHODS:
+            rows.append(
+                {
+                    "disease": "dr",
+                    "surrogate_kind": kind,
+                    "proxy_kind": kind,
+                    "oracle_noise": 0.0,
+                    "surrogate_tier": tier,
+                    "method": method,
+                    "geo_mean_ratio": ratio,
+                    "lo": ratio / 1.1,
+                    "hi": ratio * 1.1,
+                    "kossen_predicted_variance_ratio": ratio,
+                    "ppat_proxy_correlation": correlation,
+                }
+            )
+
+    figure = figures.surrogate_quality_plot(pd.DataFrame(rows))
+
+    kossen, ppat = figure.axes[:2]
+    assert kossen.get_xscale() == "log"
+    assert kossen.get_xlabel().startswith("Predicted variance ratio")
+    # The dashed line where the measured MSE ratio equals the predicted variance ratio.
+    identity = [line for line in kossen.lines if isinstance(line, AxLine)]
+    assert len(identity) == 1
+    assert identity[0].get_linestyle() == "--"
+    (x1, y1), (x2, y2) = identity[0].get_xy1(), identity[0].get_xy2()
+    assert (x1, x2) == (y1, y2)
+    assert not any(isinstance(line, AxLine) for line in ppat.lines)
+    assert ppat.get_xscale() == "linear"
+    labels = [kossen.get_xlabel(), ppat.get_xlabel()]
+    legend = [text.get_text() for text in figure.legends[0].get_texts()]
+    assert all("tuning split" in label for label in labels)
+    assert "Perfect oracle" in legend
+    for text in labels + legend:
+        assert "holdout" not in text.lower()
+        assert "noise-free" not in text.lower()
+        assert "gain" not in text.lower()
 
 
 def test_surrogate_quality_summary_recovers_a_known_ratio_per_benchmark_run():
@@ -210,6 +262,31 @@ def test_surrogate_quality_summary_recovers_a_known_ratio_per_benchmark_run():
         assert rows.loc[kind, "geo_mean_ratio"] == pytest.approx(ratio)
         assert rows.loc[kind, "lo"] == pytest.approx(ratio)
         assert rows.loc[kind, "hi"] == pytest.approx(ratio)
+
+
+def test_predicted_variance_ratios_replace_every_variance_gain_by_its_inverse():
+    quality = pd.DataFrame(
+        {
+            "surrogate_kind": ["oracle", "forest"],
+            "kossen_variance_gain": [50.0, 0.8],
+            "oracle_variance_gain": [50.0, 4.0],
+            "ppat_proxy_correlation": [0.9, 0.2],
+        }
+    )
+
+    ratios = statistics.with_predicted_variance_ratios(quality)
+
+    assert list(ratios.columns) == [
+        "surrogate_kind",
+        "kossen_predicted_variance_ratio",
+        "oracle_predicted_variance_ratio",
+        "ppat_proxy_correlation",
+    ]
+    # A gain of 50 (uniform needs 50 times the variance) is a predicted ratio of 0.02, and a
+    # gain below one (worse than uniform) is a ratio above one.
+    assert ratios["kossen_predicted_variance_ratio"].tolist() == pytest.approx([0.02, 1.25])
+    assert ratios["oracle_predicted_variance_ratio"].tolist() == pytest.approx([0.02, 0.25])
+    assert ratios["ppat_proxy_correlation"].tolist() == [0.9, 0.2]
 
 
 def test_holm_adjust_matches_hand_computed_values():

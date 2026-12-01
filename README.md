@@ -444,7 +444,9 @@ The diagnostics are:
 
 They are logged to MLflow under `diagnostics/` and saved in the metadata JSON
 as `surrogate_diagnostics`. The holdout also calibrated the surrogates, so the
-values are slightly optimistic.
+values are slightly optimistic. Reporting shows every `<name>_variance_gain` as
+its inverse, `<name>_predicted_variance_ratio`, which reads like the MSE ratio
+it predicts (below 1 is better than uniform).
 
 #### Outputs and tracking
 
@@ -506,7 +508,7 @@ method beats uniform sampling.
 | `wilcoxon_vs_uniform.csv` | Wilcoxon signed-rank tests against uniform sampling, Holm-adjusted |
 | `band_ratio_table.tex`, `band_ratio_table.csv` | The ratio table within each budget band |
 | `band_ratio_intervals` | The ratio intervals per disease and budget band |
-| `surrogate_quality`, `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, against its surrogate diagnostics |
+| `surrogate_quality`, `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, against its surrogate diagnostics (variance gains shown as predicted variance ratios) |
 | `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat` |
 | `subgroup_ratio_summary_<method>.csv` | The same subgroup comparisons at full precision |
 | `provenance.json` | Protocol, seed, git commit and mode of the suite (null when unknown) |
