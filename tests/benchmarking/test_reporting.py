@@ -878,6 +878,53 @@ def test_subgroup_ratio_interval_plot_shows_counts_left_of_each_panel_and_names_
         assert all(right.x0 - left.x1 >= gap for left, right in zip(boxes, boxes[1:]))
 
 
+def test_subgroup_ratio_interval_plot_greys_out_a_left_out_group_without_an_interval():
+    compared = [
+        subgroup_summary_row(group, ratio, p=0.001, p_holm=0.01)
+        for group, ratio in (
+            (statistics.OVERALL_GROUP, 0.8),
+            ("gender=female", 0.9),
+            ("race=black", 0.7),
+            (statistics.ALL_GROUPS, 0.85),
+        )
+    ]
+    # Left out at every budget. Even leftover estimates must neither draw an interval, move
+    # the axis nor print a ratio, since only `n_budgets` 0 decides that a row is left out.
+    left_out = subgroup_summary_row("race=asian", 0.05, p=0.001, p_holm=0.001)
+    left_out |= {"n_budgets": 0, "lo": 0.01, "hi": 20.0}
+    counts = subgroup_counts(
+        "dr",
+        {
+            group: DEVELOPMENT_POOL_COUNTS["dr"][group]
+            for group in (statistics.OVERALL_GROUP, "gender=female", "race=black", "race=asian")
+        },
+    )
+
+    figure = figures.subgroup_ratio_interval_plot(pd.DataFrame([*compared, left_out]), counts)
+    reference = figures.subgroup_ratio_interval_plot(pd.DataFrame(compared), counts)
+    FigureCanvasAgg(figure).draw()
+
+    (ax,) = figure.axes
+    grey = figures.LEFT_OUT_COLOR
+    # The group keeps its name in the last row, after Race: Black, drawn in grey.
+    labels = {label.get_text(): label for label in ax.get_yticklabels()}
+    assert ax.get_yticks()[0] == 0
+    assert ax.get_yticklabels()[0].get_text() == "Race: Asian"
+    assert labels["Race: Asian"].get_color() == grey
+    assert labels["Race: Black"].get_color() != grey
+    # Its N and pos. columns stay, in grey, and "too few labels" replaces the interval.
+    on_row = {text.get_text(): text for text in ax.texts if text.xy[1] == 0}
+    assert set(on_row) == {"40", "1", "too few labels"}
+    assert all(text.get_color() == grey for text in on_row.values())
+    assert all(text.get_color() != grey for text in ax.texts if text.xy[1] != 0)
+    # No interval on the row, and the axis and the marks come from the compared rows.
+    interval_heights = [y for bar in ax.containers for y in bar.lines[0].get_ydata()]
+    assert len(interval_heights) == 4
+    assert all(abs(y) > 0.5 for y in interval_heights)
+    assert ax.get_xlim() == reference.axes[0].get_xlim()
+    assert "0.05" not in {text.get_text() for text in ax.texts}
+
+
 def test_figure_style_lays_out_text_in_the_font_the_figures_are_drawn_in():
     # Figures are laid out inside `figure_style` but saved after it, so a different font
     # inside it would size the layout for text narrower or wider than the one drawn.

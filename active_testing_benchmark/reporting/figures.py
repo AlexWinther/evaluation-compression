@@ -703,6 +703,10 @@ COUNT_HEADER_FONTSIZE = 7
 COUNT_COLUMN_GAP = 6.0
 # Smallest space in points between two ratio tick labels before one of them is dropped.
 TICK_LABEL_GAP = 3.0
+# Colour of a group that the label rule of ADR 0003 leaves out at every budget, and the note
+# that stands where its interval would be.
+LEFT_OUT_COLOR = "#a6a6a6"
+LEFT_OUT_NOTE = "too few labels"
 
 
 def text_width(text: str, font: FontProperties) -> float:
@@ -737,26 +741,36 @@ def _count_column_offsets(counts: pd.DataFrame) -> tuple[list[float], float]:
 
 
 def _draw_count_columns(
-    ax: Axes, counts: pd.DataFrame, row_of: dict[str, int], offsets: list[float]
+    ax: Axes,
+    counts: pd.DataFrame,
+    row_of: dict[str, int],
+    offsets: list[float],
+    left_out: set[str],
 ) -> None:
     """Write the rounded counts of each shown group in columns just left of `ax`.
 
     `counts` holds the groups of one disease, indexed by group. Positions are in points from
     the axis, so they do not depend on the panel width, and the texts belong to the axes,
-    so `tight_layout` leaves room for them between the panels.
+    so `tight_layout` leaves room for them between the panels. The counts of the groups in
+    `left_out` are drawn in `LEFT_OUT_COLOR`.
     """
     header_y = max(row_of.values()) + 0.75
     for (field, header), offset in zip(COUNT_COLUMNS, offsets):
         place = {
             "xycoords": ("axes fraction", "data"), "xytext": (-offset, 0),
-            "textcoords": "offset points", "ha": "right", "va": "center", "color": NEUTRAL_COLOR,
+            "textcoords": "offset points", "ha": "right", "va": "center",
         }  # fmt: skip
         ax.annotate(
-            header, (0, header_y), fontsize=COUNT_HEADER_FONTSIZE, fontweight="bold", **place
-        )
+            header, (0, header_y), fontsize=COUNT_HEADER_FONTSIZE, fontweight="bold",
+            color=NEUTRAL_COLOR, **place,
+        )  # fmt: skip
         for group, value in counts[field].items():
             if group in row_of:
-                ax.annotate(f"{value:.0f}", (0, row_of[group]), fontsize=COUNT_FONTSIZE, **place)
+                color = LEFT_OUT_COLOR if group in left_out else NEUTRAL_COLOR
+                ax.annotate(
+                    f"{value:.0f}", (0, row_of[group]), fontsize=COUNT_FONTSIZE, color=color,
+                    **place,
+                )  # fmt: skip
 
 
 def thin_ratio_ticks(ax: Axes) -> None:
@@ -810,6 +824,13 @@ def subgroup_ratio_interval_plot(
     interval when its Holm-adjusted p-value is below `alpha`, as in the ratio interval plot.
     The overall risk is marked from the `p_holm` of the overall analysis that
     `statistics.with_overall_significance` carries into its row, and not marked without it.
+
+    A group that the label rule leaves out at every budget (`n_budgets` 0 in `summary`)
+    keeps its row in its usual place, greyed out: its counts are drawn in `LEFT_OUT_COLOR`
+    and `LEFT_OUT_NOTE` stands where the interval would be, with no marker, interval or
+    ratio. Its name is grey when it is left out in every panel. The x-limits and the
+    significance marks come from the compared rows only. A group missing from `summary` is
+    not shown at all.
     """
     expected_size = counts.groupby("group")["n"].max()
     groups = summary.loc[summary["attribute"] != "", ["attribute", "group"]].drop_duplicates()
@@ -821,23 +842,35 @@ def subgroup_ratio_interval_plot(
     row_of = {group: len(order) - 1 - i for i, group in enumerate(order)}  # first row on top
     diseases = present_diseases(summary)
     figsize = figsize or (FULL_WIDTH, 1.0 + 0.3 * len(order))
+    left_out = summary[statistics.is_left_out(summary)]
+    compared = summary[~statistics.is_left_out(summary)]
+    left_out_by_disease = {
+        disease: set(left_out.loc[left_out["disease"] == disease, "group"]) for disease in diseases
+    }
 
     with figure_style():
         figure = Figure(figsize=figsize)
         axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
         # Room on both sides for the ratio printed next to a Holm-significant interval.
-        x_min, x_max = summary["lo"].min() / 1.25, summary["hi"].max() * 1.25
+        x_min, x_max = compared["lo"].min() / 1.25, compared["hi"].max() * 1.25
         offsets, names_offset = _count_column_offsets(counts)
         for ax, disease in zip(axes, diseases):
             color = DISEASE_COLORS[disease]
-            in_disease = summary[summary["disease"] == disease]
             ax.axvspan(x_min, 1, color=BETTER_REGION_COLOR, lw=0, zorder=0)
             ax.axvline(1, color="black", lw=0.8, zorder=1)
             ax.axhline(row_of[ALL_GROUPS] - 0.5, color="#c8c8c8", lw=0.8)
-            for _, row in in_disease.iterrows():
+            for _, row in compared[compared["disease"] == disease].iterrows():
                 y = row_of[row["group"]] + TIER_STYLES[row["surrogate_tier"]].offset
                 size = {"ms": 5, "lw": 1.1, "capsize": 2}
                 draw_interval(ax, row, y, color, size, alpha, fontsize=COUNT_FONTSIZE)
+            # The note is centred on a ratio of 1, so it leans to neither side, and its white
+            # box hides the reference line and the shading behind it.
+            for group in left_out_by_disease[disease]:
+                ax.annotate(
+                    LEFT_OUT_NOTE, (1, row_of[group]), ha="center", va="center",
+                    fontsize=COUNT_FONTSIZE, color=LEFT_OUT_COLOR, zorder=2,
+                    bbox={"boxstyle": "square,pad=0.3", "facecolor": "white", "lw": 0},
+                )  # fmt: skip
             ax.set_xscale("log")
             ax.set_xlim(x_min, x_max)
             set_ratio_ticks(ax.xaxis, x_min, x_max)
@@ -848,9 +881,14 @@ def subgroup_ratio_interval_plot(
             ax.tick_params(length=2)
             sns.despine(ax=ax)
             in_counts = counts[counts["disease"] == disease].set_index("group")
-            _draw_count_columns(ax, in_counts, row_of, offsets)
-        # The names sit left of the first panel's count columns and are hidden elsewhere.
+            _draw_count_columns(ax, in_counts, row_of, offsets, left_out_by_disease[disease])
+        # The names sit left of the first panel's count columns and are hidden elsewhere. A
+        # name is grey when its group is left out in every panel.
         axes[0].tick_params(axis="y", pad=names_offset)
+        left_out_everywhere = set.intersection(*left_out_by_disease.values())
+        for group, label in zip(reversed(order), axes[0].get_yticklabels()):
+            if group in left_out_everywhere:
+                label.set_color(LEFT_OUT_COLOR)
         for ax in axes[1:]:
             ax.tick_params(axis="y", labelleft=False)
         handles = tier_legend_handles(("cheap", "expensive"), ms=5)
