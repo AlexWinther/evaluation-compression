@@ -417,12 +417,15 @@ def surrogate_quality_summary(
 # Protected attributes whose reporting groups the subgroup analysis compares. Two attributes
 # keep the subgroup interval plot readable. Every benchmark run also records four others.
 SUBGROUP_ATTRIBUTES = ("gender", "race")
-# Reporting groups with a smaller mean size in a pool are left out, because with only a few
-# of their items labelled their MSE is too noisy to compare.
-MIN_GROUP_SIZE = 20
-# A subgroup risk is compared at a budget only when it is defined (the group got at least one
-# label) in this share of the repetitions, for both methods and both surrogate tiers.
-MIN_COVERAGE = 0.9
+# The subgroup label rule of ADR 0003, fixed before the final runs. A reporting group is
+# compared at a budget only when it has more than `SUBGROUP_LABEL_THRESHOLD` acquired labels in
+# at least `SUBGROUP_LABEL_COVERAGE` of the repetitions, for both methods and both surrogate
+# tiers. With fewer labels a subgroup risk estimate is too noisy for its MSE ratio to say much
+# about the method. Seyyed-Kalantari et al. (2021) left out every subgroup with 15 or fewer
+# members as too unreliable, and we apply the same count to labelled members, because they are
+# what a subgroup estimate rests on. A group that never reaches the threshold drops out.
+SUBGROUP_LABEL_THRESHOLD = 15
+SUBGROUP_LABEL_COVERAGE = 0.9
 # Group names of the overall risk and of the geometric mean over the shown reporting groups.
 OVERALL_GROUP = "Overall risk"
 ALL_GROUPS = "All shown groups (geo. mean)"
@@ -438,33 +441,42 @@ def _subgroup_error_matrix(curves: pd.DataFrame, method: str, group: str | None)
     return rows.assign(error=error).pivot(index="repetition", columns="n_labels", values="error")
 
 
-def _defined_log_mse(errors: np.ndarray, defined: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Log MSE per budget over the repetitions where the subgroup risk is defined.
+def _subgroup_label_matrix(curves: pd.DataFrame, method: str, group: str) -> pd.DataFrame:
+    """Labels acquired inside one reporting group, repetitions by budget."""
+    rows = curves[curves["method"] == method]
+    return rows.pivot(index="repetition", columns="n_labels", values=f"n_labels_{group}")
 
-    `errors` and `defined` are repetitions by budgets, and each row of `weights` weighs the
+
+def _compared_log_mse(errors: np.ndarray, counted: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Log MSE per budget over the repetitions that count towards the subgroup comparison.
+
+    `errors` and `counted` are repetitions by budgets, and each row of `weights` weighs the
     repetitions (equal weights for the estimate, multinomial ones for a bootstrap replicate).
     """
-    squared = np.where(defined, errors**2, 0.0)
-    return np.log((weights @ squared) / (weights @ defined))
+    squared = np.where(counted, errors**2, 0.0)
+    return np.log((weights @ squared) / (weights @ counted))
 
 
 def subgroup_ratio_summary(
     curves: pd.DataFrame,
     method: str,
-    min_group_size: float = MIN_GROUP_SIZE,
-    min_coverage: float = MIN_COVERAGE,
+    label_threshold: int = SUBGROUP_LABEL_THRESHOLD,
+    label_coverage: float = SUBGROUP_LABEL_COVERAGE,
     n_boot: int = N_BOOT,
     seed: int = BOOTSTRAP_SEED,
 ) -> pd.DataFrame:
     """Geometric-mean MSE ratio of `method` against `BASELINE` for each subgroup risk.
 
     `curves` comes from `suite.subgroup_curves`: the `SHARED_GROUP` rows of both surrogate
-    tiers, with `risk <group>`, `reference_risk <group>` and `pool_n_<group>` columns per
-    reporting group. The overall risk is compared as well. A group is left out when its mean
-    pool size is below `min_group_size`. Its subgroup risk is undefined in repetitions where
-    it got no labels, so it is compared only at budgets where it is defined in at least
-    `min_coverage` of the repetitions for both methods and both tiers, and the MSE at a
-    budget averages over the repetitions where it is defined.
+    tiers, with `risk <group>`, `reference_risk <group>`, `n_labels_<group>` and
+    `pool_n_<group>` columns per reporting group. The overall risk is compared as well, at
+    every budget.
+
+    A reporting group follows the label rule of ADR 0003. In one repetition and budget it
+    counts when it has more than `label_threshold` acquired labels for both methods and both
+    tiers. It is compared only at budgets where it counts in at least `label_coverage` of the
+    repetitions, and the MSE at such a budget averages over the repetitions where it counts.
+    A group that never reaches the threshold is left out.
 
     One generator is drawn for all diseases, which are visited in sorted order. The bootstrap
     weights of a disease are shared by every group and both tiers, which keeps the
@@ -492,31 +504,41 @@ def subgroup_ratio_summary(
         group_replicates: dict[str, list[np.ndarray]] = {tier: [] for tier in SUBGROUP_TIERS}
         for group in [None, *groups]:
             pool_n = in_disease["pool_size" if group is None else f"pool_n_{group}"].mean()
-            if pool_n < min_group_size:
-                continue
             errors = {
                 (tier, name): _subgroup_error_matrix(by_tier[tier], name, group).to_numpy()
                 for tier in SUBGROUP_TIERS
                 for name in (method, BASELINE)
             }
-            defined = np.all([np.isfinite(error) for error in errors.values()], axis=0)
             n_labels = _subgroup_error_matrix(by_tier[SUBGROUP_TIERS[0]], BASELINE, group).columns
-            compared = defined.mean(axis=0) >= min_coverage
+            if group is None:
+                # The overall risk is estimated from every label, so every repetition counts.
+                counted = np.ones_like(errors[(SUBGROUP_TIERS[0], BASELINE)], dtype=bool)
+            else:
+                counted = np.all(
+                    [
+                        _subgroup_label_matrix(by_tier[tier], name, group).to_numpy()
+                        > label_threshold
+                        for tier in SUBGROUP_TIERS
+                        for name in (method, BASELINE)
+                    ],
+                    axis=0,
+                )
+            compared = counted.mean(axis=0) >= label_coverage
             if not compared.any():
                 continue
-            defined = defined[:, compared]
+            counted = counted[:, compared]
             errors = {key: error[:, compared] for key, error in errors.items()}
 
             equal_weights = np.full((1, n_reps), 1 / n_reps)
             for tier in SUBGROUP_TIERS:
                 method_errors, baseline_errors = errors[(tier, method)], errors[(tier, BASELINE)]
                 estimate = (
-                    _defined_log_mse(method_errors, defined, equal_weights)
-                    - _defined_log_mse(baseline_errors, defined, equal_weights)
+                    _compared_log_mse(method_errors, counted, equal_weights)
+                    - _compared_log_mse(baseline_errors, counted, equal_weights)
                 ).mean()
                 replicates = (
-                    _defined_log_mse(method_errors, defined, weights)
-                    - _defined_log_mse(baseline_errors, defined, weights)
+                    _compared_log_mse(method_errors, counted, weights)
+                    - _compared_log_mse(baseline_errors, counted, weights)
                 ).mean(axis=1)
                 if group is not None:
                     group_estimates[tier].append(estimate)

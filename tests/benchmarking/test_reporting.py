@@ -71,9 +71,10 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
                             "seed": configuration["seed"],
                             "pool_size": 20,
                             "reference_risk": 0.5,
-                            # One subgroup, as large as the minimum mean group size.
+                            # One subgroup with more than 15 labels at every budget.
                             "risk gender=female": 0.4 + rng.normal(scale=0.1),
                             "reference_risk gender=female": 0.4,
+                            "n_labels_gender=female": 16,
                             "pool_n_gender=female": 20,
                         }
                     )
@@ -279,52 +280,80 @@ def test_geo_mean_ratio_summary_fails_when_surrogate_free_methods_differ_between
         statistics.geo_mean_ratio_summary(errors, n_boot=50, seed=0)
 
 
-def subgroup_curves(kossen_scale):
-    """Curves of the shared rows of one disease in both tiers, with three reporting groups.
+def group_labels(group, tier, method, repetition, n_labels):
+    """Labels acquired inside `group` in one repetition of the synthetic subgroup curves.
 
-    Kossen's error is `kossen_scale` times uniform's everywhere, so every MSE ratio is its
-    square. `gender=female` is defined at both budgets, `gender=male` at 5 labels only in the
-    first of ten repetitions (coverage 0.1), and `race=asian` is too small a group.
+    `gender=female` gets half of every budget, so it has more than 15 labels from 40 labels
+    on. `gender=male` has 15 labels everywhere, except 16 at 60 labels in eight of ten
+    repetitions, which is short of the 90% coverage. `race=asian` has 16 labels at 60 labels
+    in the cheap tier only. `race=black` has 16 labels at 60 labels in all but the tenth
+    repetition, which is exactly 90% coverage.
     """
+    at_largest_budget = n_labels == 60
+    if group == "gender=female":
+        return n_labels // 2
+    if group == "gender=male":
+        return 16 if at_largest_budget and repetition <= 8 else 15
+    if group == "race=asian":
+        return 16 if at_largest_budget and tier == "cheap" else 15
+    if group == "race=black":
+        return 16 if at_largest_budget and repetition <= 9 else 10
+    raise ValueError(group)
+
+
+def subgroup_curves(kossen_scale):
+    """Curves of the shared rows of one disease in both tiers, with four reporting groups.
+
+    Kossen's error is `kossen_scale` times uniform's wherever a group has more than 15
+    labels, so every MSE ratio compared under the label threshold is its square. Where
+    `race=black` has 15 or fewer labels, Kossen's error is a hundred times uniform's instead,
+    which would move its ratio if those repetitions entered the MSE. `group_labels` gives the
+    label counts of each group.
+    """
+    groups = {"gender=female": 0.4, "gender=male": 0.6, "race=asian": 0.3, "race=black": 0.2}
     rows = []
     for tier in ("cheap", "expensive"):
         for repetition in range(1, 11):
             for method, scale in (("UniformSampleMean", 1.0), ("KossenActiveTesting", kossen_scale)):
-                for n_labels in (5, 10):
+                for n_labels in (20, 40, 60):
                     error = 0.1 * repetition * scale
-                    male_undefined = n_labels == 5 and repetition > 1
-                    rows.append(
-                        {
-                            "disease": "dr",
-                            "surrogate_tier": tier,
-                            "repetition": repetition,
-                            "n_labels": n_labels,
-                            "method": method,
-                            "pool_size": 100,
-                            "risk": 0.5 + error,
-                            "reference_risk": 0.5,
-                            "risk gender=female": 0.4 + error,
-                            "reference_risk gender=female": 0.4,
-                            "pool_n_gender=female": 60,
-                            "risk gender=male": np.nan if male_undefined else 0.6 + error,
-                            "reference_risk gender=male": 0.6,
-                            "pool_n_gender=male": 40,
-                            "risk race=asian": 0.3 + error,
-                            "reference_risk race=asian": 0.3,
-                            "pool_n_race=asian": statistics.MIN_GROUP_SIZE - 1,
+                    row = {
+                        "disease": "dr",
+                        "surrogate_tier": tier,
+                        "repetition": repetition,
+                        "n_labels": n_labels,
+                        "method": method,
+                        "pool_size": 200,
+                        "risk": 0.5 + error,
+                        "reference_risk": 0.5,
+                    }
+                    for group, reference in groups.items():
+                        labels = group_labels(group, tier, method, repetition, n_labels)
+                        few_labels = labels <= 15
+                        group_error = (
+                            100 * error
+                            if group == "race=black" and few_labels and method != statistics.BASELINE
+                            else error
+                        )
+                        row |= {
+                            f"risk {group}": reference + group_error,
+                            f"reference_risk {group}": reference,
+                            f"n_labels_{group}": labels,
+                            f"pool_n_{group}": 50,
                         }
-                    )
+                    rows.append(row)
     return pd.DataFrame(rows)
 
 
-def test_subgroup_ratio_summary_recovers_a_known_ratio_and_applies_size_and_coverage_limits():
+
+def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_labels():
     summary = statistics.subgroup_ratio_summary(
         subgroup_curves(kossen_scale=0.5), "KossenActiveTesting", n_boot=50, seed=0
     )
 
     rows = summary.set_index(["surrogate_tier", "group"])
-    # The small race=asian group is left out.
-    shown = {statistics.OVERALL_GROUP, "gender=female", "gender=male", statistics.ALL_GROUPS}
+    # Men fail on coverage, and Asian patients pass in the cheap tier only, so both drop out.
+    shown = {statistics.OVERALL_GROUP, "gender=female", "race=black", statistics.ALL_GROUPS}
     assert set(summary["group"]) == shown
     # Half the error is a quarter of the MSE, in every group and every bootstrap replicate.
     for tier in ("cheap", "expensive"):
@@ -332,10 +361,15 @@ def test_subgroup_ratio_summary_recovers_a_known_ratio_and_applies_size_and_cove
             row = rows.loc[(tier, group)]
             assert row["geo_mean_ratio"] == pytest.approx(0.25)
             assert (row["lo"], row["hi"]) == pytest.approx((0.25, 0.25))
-    # Men are compared only at 10 labels, where every repetition defines their risk.
-    male = rows.loc[("cheap", "gender=male")]
-    assert (male["first_n_labels"], male["n_budgets"], male["pool_n"]) == (10, 1, 40)
-    assert rows.loc[("cheap", "gender=female"), "n_budgets"] == 2
+    # Women have more than 15 labels from 40 labels on, and the overall risk is compared at
+    # every budget.
+    female = rows.loc[("cheap", "gender=female")]
+    assert (female["first_n_labels"], female["n_budgets"], female["pool_n"]) == (40, 2, 50)
+    assert rows.loc[("cheap", statistics.OVERALL_GROUP), "n_budgets"] == 3
+    # Black patients are compared at 60 labels, averaging over the nine repetitions with more
+    # than 15 labels, so the tenth repetition's large Kossen error leaves the ratio at 0.25.
+    black = rows.loc[("expensive", "race=black")]
+    assert (black["first_n_labels"], black["n_budgets"]) == (60, 1)
 
 
 ASE_BUDGETS = (0.1, 0.2, 0.3, 0.4)

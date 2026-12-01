@@ -409,9 +409,9 @@ def subgroup_curves(suite: ExperimentSuite, attributes: tuple[str, ...]) -> pd.D
     One row per disease, surrogate tier, repetition, budget and method of the `SHARED_GROUP`
     rows (stratified methods are left out, since their strata change with the attribute). Besides
     `risk`, `reference_risk` and `pool_size`, each reporting group `<attribute>=<value>` of
-    `attributes` keeps its `risk <group>`, `reference_risk <group>` and `pool_n_<group>`
-    columns, in the order of the curves CSV. Only these columns are read, since the CSV is
-    large.
+    `attributes` keeps its `risk <group>`, `reference_risk <group>`, `n_labels_<group>` and
+    `pool_n_<group>` columns, in the order of the curves CSV. Only these columns are read, since
+    the CSV is large.
     """
     frames = []
     for run in suite.tier_runs():
@@ -419,7 +419,7 @@ def subgroup_curves(suite: ExperimentSuite, attributes: tuple[str, ...]) -> pd.D
         group_columns = [
             column
             for column in header
-            for prefix in ("risk ", "reference_risk ", "pool_n_")
+            for prefix in ("risk ", "reference_risk ", "n_labels_", "pool_n_")
             if column.startswith(prefix)
             and column.removeprefix(prefix).split("=")[0] in attributes
         ]
