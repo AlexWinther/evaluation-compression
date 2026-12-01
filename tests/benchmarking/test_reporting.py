@@ -144,10 +144,17 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         assert "gender=female" in set(subgroups["group"])
     for suffix in (".pdf", ".png"):
         assert (suite_dir / "analysis" / f"ase_rmse{suffix}").stat().st_size > 0
-    for name in ("ase_crossover", "friedman", "friedman_without_ase", "wilcoxon_vs_uniform"):
-        # One row per disease and tier, and the Wilcoxon table one per non-uniform method too.
-        rows = 2 * 2 * (5 if name == "wilcoxon_vs_uniform" else 1)
-        assert len(pd.read_csv(suite_dir / "analysis" / f"{name}.csv")) == rows
+    for name in ("ase_crossover", "friedman", "friedman_without_ase"):
+        # One row per disease and tier.
+        assert len(pd.read_csv(suite_dir / "analysis" / f"{name}.csv")) == 2 * 2
+    friedman = pd.read_csv(suite_dir / "analysis" / "friedman.csv")
+    assert {"p", "p_holm"} <= set(friedman.columns)
+    # The gate: Wilcoxon rows, for every method but uniform and ASE, only where it passes.
+    gate = pd.read_csv(suite_dir / "analysis" / "friedman_without_ase.csv")
+    assert {"p", "p_holm", "passes_gate"} <= set(gate.columns)
+    wilcoxon = pd.read_csv(suite_dir / "analysis" / "wilcoxon_vs_uniform.csv")
+    assert len(wilcoxon) == 4 * gate["passes_gate"].sum()
+    assert "ActiveSurrogateEstimator" not in set(wilcoxon["method"])
     # Every output by name, and nothing else besides the copied benchmark run.
     copied_run = {path.name for path in suite_dir.glob("dr-forest-*")}
     outputs = {path.name for path in (suite_dir / "analysis").iterdir()} - copied_run
@@ -460,6 +467,74 @@ def test_rank_tests_on_methods_ordered_the_same_way_in_every_repetition():
     assert list(wilcoxon["p"]) == pytest.approx([2 / 64, 2 / 64])
     assert list(wilcoxon["p_holm"]) == pytest.approx([4 / 64, 4 / 64])
 
+
+def gate_errors() -> pd.DataFrame:
+    """Per-repetition errors of ten repetitions at one budget in two settings.
+
+    In DR, expensive, the methods keep one order in every repetition (Kossen, PPAT, uniform,
+    proportional, balanced), and the gaps grow with the repetition, so they have no ties. In
+    glaucoma, cheap, the order rotates by one place per repetition, so every method has the
+    same mean rank. ASE has by far the largest error in both, which would make a Friedman test
+    that included it significant in glaucoma, cheap, too.
+    """
+    gated = [method for method in METHODS if method != "ActiveSurrogateEstimator"]
+    ordered = ["KossenActiveTesting", "PredictionPoweredActiveTesting", *gated[:3]]
+    rows = []
+    for repetition in range(10):
+        for disease, tier in (("dr", "expensive"), ("glaucoma", "cheap")):
+            for method in METHODS:
+                if method == "ActiveSurrogateEstimator":
+                    error = 100.0
+                elif disease == "dr":
+                    error = (ordered.index(method) + 1) * 0.01 * (repetition + 1)
+                else:
+                    error = ((gated.index(method) + repetition) % len(gated) + 1) * 0.01
+                rows.append(
+                    {
+                        "disease": disease,
+                        "surrogate_tier": tier,
+                        "repetition": repetition,
+                        "budget": 0.1,
+                        "method": method,
+                        "squared_error": error**2,
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def test_gated_rank_tests_run_wilcoxon_only_in_settings_that_pass_the_friedman_gate():
+    friedman, wilcoxon = rank_tests.gated_rank_tests(gate_errors())
+
+    friedman = friedman.set_index("disease")
+    # A fixed order of k = 5 methods over n = 10 repetitions gives chi2 = n (k - 1) = 40, and
+    # equal mean ranks give chi2 = 0. Holm over the two settings doubles the smaller p-value.
+    assert friedman.loc["dr", "chi2"] == pytest.approx(40.0)
+    assert friedman.loc["glaucoma", "chi2"] == pytest.approx(0.0)
+    assert "mean_rank_ActiveSurrogateEstimator" not in friedman.columns
+    assert friedman.loc["dr", "p_holm"] == pytest.approx(2 * friedman.loc["dr", "p"])
+    assert friedman.loc["glaucoma", "p_holm"] == pytest.approx(1.0)
+    assert friedman["passes_gate"].to_dict() == {"dr": True, "glaucoma": False}
+
+    # No Wilcoxon row for glaucoma, cheap, and none for ASE.
+    assert set(wilcoxon["disease"]) == {"dr"}
+    assert set(wilcoxon["method"]) == {
+        "StratifiedSampleMeanProportional",
+        "StratifiedSampleMeanBalanced",
+        "KossenActiveTesting",
+        "PredictionPoweredActiveTesting",
+    }
+    # All ten signs agree for every method: exact p = 2 / 2^10, and Holm over four tests.
+    assert list(wilcoxon["p"]) == pytest.approx([2 / 1024] * 4)
+    assert list(wilcoxon["p_holm"]) == pytest.approx([8 / 1024] * 4)
+
+
+def test_gated_rank_tests_give_an_empty_wilcoxon_table_when_no_setting_passes():
+    errors = gate_errors()
+    friedman, wilcoxon = rank_tests.gated_rank_tests(errors[errors["disease"] == "glaucoma"])
+
+    assert not friedman["passes_gate"].any()
+    assert wilcoxon.empty
+    assert {"disease", "surrogate_tier", "method", "p", "p_holm"} <= set(wilcoxon.columns)
 
 
 

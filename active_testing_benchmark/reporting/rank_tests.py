@@ -1,10 +1,17 @@
-"""Rank-based tests over repetitions: the Friedman test and Wilcoxon tests against uniform."""
+"""Rank-based tests over repetitions: the Friedman test and Wilcoxon tests against uniform.
+
+`gated_rank_tests` runs them as a gate. A Friedman test per setting (disease and surrogate
+tier), Holm-adjusted over the settings, decides where the methods differ at all, and only
+there are the methods compared with uniform sampling by Wilcoxon signed-rank tests.
+"""
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
 from active_testing_benchmark.reporting.statistics import (
+    ALPHA,
+    ASE,
     BASELINE,
     SURROGATE_FREE_METHODS,
     SURROGATE_METHODS,
@@ -13,6 +20,21 @@ from active_testing_benchmark.reporting.statistics import (
 
 # Every method of a surrogate-tier benchmark run, uniform sampling first.
 ALL_METHODS = (BASELINE, *SURROGATE_FREE_METHODS, *SURROGATE_METHODS)
+# Methods of the gated rank tests. ASE is left out: its ratios already show that it is worse
+# than uniform sampling, and ranking last almost everywhere it alone would make every
+# Friedman test significant.
+GATED_METHODS = tuple(method for method in ALL_METHODS if method != ASE)
+# Columns of `wilcoxon_vs_uniform`, also when no setting has a row.
+WILCOXON_COLUMNS = (
+    "disease",
+    "surrogate_tier",
+    "method",
+    "mean_rank",
+    "baseline_mean_rank",
+    "win_rate",
+    "p",
+    "p_holm",
+)
 
 
 def repetition_scores(errors: pd.DataFrame, methods: tuple[str, ...]) -> pd.DataFrame:
@@ -44,7 +66,8 @@ def friedman_test(errors: pd.DataFrame, methods: tuple[str, ...] = ALL_METHODS) 
 
     Methods are ranked within each repetition by their score of `repetition_scores` (rank 1
     is the smallest error). Returns one row per disease and surrogate tier with `n_reps`, the
-    statistic `chi2`, its p-value `p`, Kendall's W (`chi2 / (n_reps (k - 1))` for k methods,
+    statistic `chi2`, its p-value `p`, `p_holm` adjusted over every disease and surrogate tier
+    in `errors` (the four settings of a suite), Kendall's W (`chi2 / (n_reps (k - 1))` for k methods,
     from 0 for no agreement between repetitions to 1 for the same ranking in all of them) as
     effect size, and a `mean_rank_<method>` column per method.
     """
@@ -64,15 +87,18 @@ def friedman_test(errors: pd.DataFrame, methods: tuple[str, ...] = ALL_METHODS) 
                 **{f"mean_rank_{method}": mean_ranks[method] for method in methods},
             }
         )
-    return pd.DataFrame(rows)
+    friedman = pd.DataFrame(rows)
+    friedman.insert(friedman.columns.get_loc("p") + 1, "p_holm", holm_adjust(friedman["p"]))
+    return friedman
 
 
 def wilcoxon_vs_uniform(
-    errors: pd.DataFrame, methods: tuple[str, ...] = ALL_METHODS
+    errors: pd.DataFrame, methods: tuple[str, ...] = GATED_METHODS
 ) -> pd.DataFrame:
     """Paired Wilcoxon signed-rank test of every method against `BASELINE`.
 
-    The post hoc test of `friedman_test`, on the same repetition scores. `p_holm` adjusts the
+    The post hoc test of `friedman_test`, on the same repetition scores, which
+    `gated_rank_tests` runs only in the settings that pass the Friedman gate. `p_holm` adjusts the
     p-values within each disease and surrogate tier. `win_rate` is the share of repetitions
     in which the method has a smaller score than the baseline. Returns one row per disease,
     surrogate tier and non-baseline method.
@@ -95,4 +121,24 @@ def wilcoxon_vs_uniform(
                     "p_holm": p_holm,
                 }
             )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=list(WILCOXON_COLUMNS))
+
+
+def gated_rank_tests(
+    errors: pd.DataFrame, methods: tuple[str, ...] = GATED_METHODS
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Friedman tests per setting as a gate for the Wilcoxon tests against `BASELINE`.
+
+    Returns the Friedman table of `friedman_test` with `passes_gate`, whether its `p_holm`,
+    adjusted over the settings, is below `ALPHA`. The Wilcoxon table of `wilcoxon_vs_uniform` holds only
+    the settings that pass, with Holm still applied within each setting. Gating the post hoc
+    tests on the omnibus test keeps them from being read in a setting where the methods are
+    not shown to differ (Demsar, 2006).
+    """
+    friedman = friedman_test(errors, methods)
+    friedman["passes_gate"] = friedman["p_holm"] < ALPHA
+    passing = friedman.loc[friedman["passes_gate"], ["disease", "surrogate_tier"]]
+    wilcoxon = wilcoxon_vs_uniform(
+        errors.merge(passing, on=["disease", "surrogate_tier"]), methods
+    )
+    return friedman, wilcoxon

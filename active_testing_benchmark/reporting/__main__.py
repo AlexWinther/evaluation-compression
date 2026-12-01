@@ -26,17 +26,19 @@ def write_ase_and_rank_tests(
 ) -> list[Path]:
     """Write the ASE RMSE figure, the ASE crossover and the rank-based tests as CSV files.
 
-    ASE ranks last almost everywhere, which alone makes the Friedman test over every method
-    significant, so `friedman_without_ase` asks whether the remaining methods differ.
+    `friedman_without_ase` and `wilcoxon_vs_uniform` are the gated rank tests of
+    `rank_tests.gated_rank_tests`, so the Wilcoxon table has rows only for the settings that
+    pass the gate. `friedman` over every method is kept to show that ASE, ranking last almost
+    everywhere, alone makes it significant.
     """
     curves = statistics.rmse_curves(errors, n_boot, seed)
     crossover = statistics.ase_crossover(curves)
-    without_ase = tuple(m for m in rank_tests.ALL_METHODS if m != statistics.ASE)
+    gate, wilcoxon = rank_tests.gated_rank_tests(errors)
     csv_tables = {
         "ase_crossover": crossover,
         "friedman": rank_tests.friedman_test(errors),
-        "friedman_without_ase": rank_tests.friedman_test(errors, without_ase),
-        "wilcoxon_vs_uniform": rank_tests.wilcoxon_vs_uniform(errors),
+        "friedman_without_ase": gate,
+        "wilcoxon_vs_uniform": wilcoxon,
     }
     written = figures.save_figure(figures.ase_rmse_plot(curves, crossover), directory, "ase_rmse")
     for name, frame in csv_tables.items():
