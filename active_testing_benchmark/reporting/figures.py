@@ -678,7 +678,7 @@ def _group_label(group: str) -> str:
 
 
 def subgroup_ratio_interval_plot(
-    summary: pd.DataFrame, figsize: tuple[float, float] | None = None
+    summary: pd.DataFrame, alpha: float = ALPHA, figsize: tuple[float, float] | None = None
 ) -> Figure:
     """Subgroup MSE ratios with their 95% intervals, one row per group and a panel per disease.
 
@@ -686,7 +686,10 @@ def subgroup_ratio_interval_plot(
     overall risk and the geometric mean over the shown groups come first, then the reporting
     groups by attribute and by size. The numbers on the right of each panel are the mean
     group sizes in a pool. Hollow circles are the cheap surrogate tier and filled circles the
-    expensive one, as in the ratio interval plot.
+    expensive one, as in the ratio interval plot. Intervals are unadjusted, and the ratio is
+    printed next to an interval when its Holm-adjusted p-value is below `alpha`, as in the
+    ratio interval plot. The overall risk has no Holm-adjusted p-value in the subgroup
+    summary, so it is never marked here.
     """
     groups = summary[summary["attribute"] != ""].sort_values("pool_n", ascending=False)
     attribute_order = {attribute: i for i, attribute in enumerate(ATTRIBUTE_LABELS)}
@@ -699,7 +702,8 @@ def subgroup_ratio_interval_plot(
     with figure_style():
         figure = Figure(figsize=figsize)
         axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
-        x_min, x_max = summary["lo"].min() / 1.05, summary["hi"].max() * 1.05
+        # Room on both sides for the ratio printed next to a Holm-significant interval.
+        x_min, x_max = summary["lo"].min() / 1.25, summary["hi"].max() * 1.25
         for ax, disease in zip(axes, diseases):
             color = DISEASE_COLORS[disease]
             in_disease = summary[summary["disease"] == disease]
@@ -708,7 +712,8 @@ def subgroup_ratio_interval_plot(
             ax.axhline(row_of[ALL_GROUPS] - 0.5, color="#c8c8c8", lw=0.8)
             for _, row in in_disease.iterrows():
                 y = row_of[row["group"]] + TIER_STYLES[row["surrogate_tier"]].offset
-                draw_interval(ax, row, y, color, {"ms": 5, "lw": 1.1, "capsize": 2})
+                size = {"ms": 5, "lw": 1.1, "capsize": 2}
+                draw_interval(ax, row, y, color, size, alpha, fontsize=7.5)
             ax.set_xscale("log")
             ax.set_xlim(x_min, x_max)
             set_ratio_ticks(ax.xaxis, x_min, x_max)

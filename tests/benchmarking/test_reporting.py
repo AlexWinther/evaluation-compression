@@ -152,6 +152,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         assert len(subgroups) == 2 * 2 * 2
         assert statistics.OVERALL_GROUP not in set(subgroups["group"])
         assert "gender=female" in set(subgroups["group"])
+        assert {"p", "p_holm"} <= set(subgroups.columns)
     for suffix in (".pdf", ".png"):
         assert (suite_dir / "analysis" / f"ase_rmse{suffix}").stat().st_size > 0
     for name in ("ase_crossover", "friedman", "friedman_without_ase"):
@@ -466,6 +467,57 @@ def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_
     black = rows.loc[("expensive", "race=black")]
     assert (black["first_n_labels"], black["n_budgets"]) == (60, 1)
 
+
+
+def test_subgroup_ratio_summary_holm_adjusts_over_every_group_and_across_group_row():
+    summary = statistics.subgroup_ratio_summary(
+        subgroup_curves(kossen_scale=0.5), "KossenActiveTesting", n_boot=50, seed=0
+    )
+
+    # Every replicate lies below a ratio of 1, so each p-value is the floor of 1 / 50.
+    assert summary["p"].tolist() == pytest.approx([0.02] * len(summary))
+    # The family is women, Black patients and the across-group mean in both tiers, six tests,
+    # so Holm multiplies the smallest p-value by 6 and the running maximum keeps that value.
+    # The overall risk is outside the family, since the overall summary already tests it.
+    family = summary[summary["group"] != statistics.OVERALL_GROUP]
+    assert family["p_holm"].tolist() == pytest.approx([6 * 0.02] * 6)
+    overall = summary[summary["group"] == statistics.OVERALL_GROUP]
+    assert overall["p_holm"].isna().all()
+
+
+def subgroup_summary_row(group, geo_mean_ratio, p, p_holm):
+    """One row of a hand-made subgroup summary of DR in the cheap tier."""
+    return {
+        "disease": "dr",
+        "surrogate_tier": "cheap",
+        "attribute": group.split("=")[0] if "=" in group else "",
+        "group": group,
+        "pool_n": 50.0 if "=" in group else np.nan,
+        "geo_mean_ratio": geo_mean_ratio,
+        "lo": geo_mean_ratio * 0.9,
+        "hi": geo_mean_ratio * 1.1,
+        "p": p,
+        "p_holm": p_holm,
+    }
+
+
+def test_subgroup_ratio_interval_plot_marks_the_intervals_that_are_significant_after_holm():
+    summary = pd.DataFrame(
+        [
+            # Significant before Holm only, so not marked.
+            subgroup_summary_row(statistics.OVERALL_GROUP, 0.71, 0.001, np.nan),
+            subgroup_summary_row("gender=female", 0.73, 0.01, 0.06),
+            # Significant after Holm, so marked with its ratio.
+            subgroup_summary_row("gender=male", 0.62, 0.001, 0.02),
+            subgroup_summary_row(statistics.ALL_GROUPS, 1.37, 0.001, 0.003),
+        ]
+    )
+
+    figure = figures.subgroup_ratio_interval_plot(summary)
+
+    texts = {text.get_text() for ax in figure.axes for text in ax.texts}
+    assert {"0.62", "1.37"} <= texts
+    assert not {"0.71", "0.73"} & texts
 
 ASE_BUDGETS = (0.1, 0.2, 0.3, 0.4)
 

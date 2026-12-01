@@ -506,9 +506,16 @@ def subgroup_ratio_summary(
     comparisons paired and gives an interval for the geometric mean over the shown groups
     (group `ALL_GROUPS`).
 
+    `p` is the bootstrap p-value of `bootstrap_p_value`, from the same replicates as the
+    interval. `p_holm` adjusts `p` over the subgroup family of this method: every reporting
+    group row and every `ALL_GROUPS` row, across diseases and tiers (24 tests for two
+    diseases, two tiers and five groups that pass the label rule). The overall risk row has
+    no `p_holm`, since `geo_mean_ratio_summary` tests the overall risk in its own family.
+
     Returns one row per disease, tier and group with the columns `disease`,
     `surrogate_tier`, `attribute`, `group`, `pool_n` (mean group size in a pool),
-    `first_n_labels` and `n_budgets` (the budgets compared), `geo_mean_ratio`, `lo` and `hi`.
+    `first_n_labels` and `n_budgets` (the budgets compared), `geo_mean_ratio`, `lo`, `hi`,
+    `p` and `p_holm`.
     """
     rng = np.random.default_rng(seed)
     rows = []
@@ -583,12 +590,14 @@ def subgroup_ratio_summary(
                         "geo_mean_ratio": float(np.exp(estimate)),
                         "lo": float(np.exp(lo)),
                         "hi": float(np.exp(hi)),
+                        "p": bootstrap_p_value(replicates, n_boot),
                     }
                 )
         for tier in SUBGROUP_TIERS:
             if not group_estimates[tier]:
                 continue
-            lo, hi = percentile_interval(np.mean(group_replicates[tier], axis=0))
+            across_group_replicates = np.mean(group_replicates[tier], axis=0)
+            lo, hi = percentile_interval(across_group_replicates)
             rows.append(
                 {
                     "disease": disease,
@@ -598,6 +607,10 @@ def subgroup_ratio_summary(
                     "geo_mean_ratio": float(np.exp(np.mean(group_estimates[tier]))),
                     "lo": float(np.exp(lo)),
                     "hi": float(np.exp(hi)),
+                    "p": bootstrap_p_value(across_group_replicates, n_boot),
                 }
             )
-    return pd.DataFrame(rows)
+    summary = pd.DataFrame(rows)
+    family = summary["group"] != OVERALL_GROUP
+    summary.loc[family, "p_holm"] = holm_adjust(summary.loc[family, "p"].to_numpy())
+    return summary

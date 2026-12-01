@@ -509,8 +509,8 @@ method beats uniform sampling.
 | `band_ratio_table.tex`, `band_ratio_table.csv` | The ratio table within each budget band |
 | `band_ratio_intervals` | The ratio intervals per disease and budget band |
 | `surrogate_quality`, `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, against its surrogate diagnostics (variance gains shown as predicted variance ratios) |
-| `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat` |
-| `subgroup_ratio_summary_<method>.csv` | The same subgroup comparisons at full precision |
+| `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat`, with Holm-significant ratios printed |
+| `subgroup_ratio_summary_<method>.csv` | The same subgroup comparisons at full precision, with p-values Holm-adjusted over every group and across-group row of the method |
 | `loss_distribution`, `loss_concentration.csv` | Loss concentration curve and per-image loss density, and the top 5% loss share and the errors among the 50 costliest images, per disease (needs `per-image-losses` first) |
 | `provenance.json` | Protocol, seed, git commit and mode of the suite (null when unknown) |
 
