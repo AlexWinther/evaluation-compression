@@ -218,7 +218,12 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
     # Only reached when every run succeeded, as set -e stops at the first failure.
     uv run python -m active_testing_benchmark.experiments.suite_invocation complete \
         --results-dir "$results_dir"
-    echo "==> $recipe completed. Produce the tables and figures with:"
+
+    # Save each disease's per-image losses next to the runs, for the loss figures. This
+    # loads the suite, which must be marked completed, so it comes last. It reads nothing
+    # from stdin, so the confirmation above also covers its pass over the test split.
+    just per-image-losses "$results_dir"
+    echo "==> $recipe completed with per-image losses. Produce the tables and figures with:"
     echo "    just report-results \"$results_dir\""
 
 # Compare ResNet-18 and EfficientNet-B0 using the new training pipeline

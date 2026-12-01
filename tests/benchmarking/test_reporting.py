@@ -5,10 +5,17 @@ import warnings
 from matplotlib.lines import AxLine
 import numpy as np
 import pandas as pd
+from PIL import Image
 import pytest
 
 from active_testing_benchmark.experiments.suite_invocation import complete_suite, start_suite
-from active_testing_benchmark.reporting import figures, loss_distribution, rank_tests, statistics
+from active_testing_benchmark.reporting import (
+    figures,
+    inspection_panel,
+    loss_distribution,
+    rank_tests,
+    statistics,
+)
 from active_testing_benchmark.reporting.__main__ import main
 from active_testing_benchmark.reporting.suite import LegacySuiteWarning, load_suite
 from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
@@ -945,6 +952,87 @@ def test_report_without_per_image_losses_skips_the_loss_distribution_and_says_ho
 
     assert not (suite_dir / "analysis" / "loss_distribution.pdf").exists()
     assert not (suite_dir / "analysis" / "loss_concentration.csv").exists()
+    assert not (suite_dir / "analysis" / "manual_inspection.pdf").exists()
     output = capsys.readouterr().out
     assert "No per-image losses for dr, glaucoma" in output
+    assert "manual inspection panel is skipped" in output
     assert "just per-image-losses" in output
+
+
+def inspection_losses():
+    """A DR per-image loss table of 100 errors with losses 1 to 100 and 100 cheap correct images.
+
+    The 50 costliest images are the errors with losses 51 to 100.
+    """
+    return synthetic_per_image_losses([0.01] * 100, list(np.arange(1.0, 101.0)))
+
+
+def test_inspection_selection_draws_costly_images_and_correct_contrast_images():
+    table = inspection_losses()
+
+    selection = inspection_panel.inspection_selection(table, seed=3)
+
+    costly = selection[selection["row"] == "costliest"]
+    correct = selection[selection["row"] == "correct"]
+    assert len(costly) == 8
+    assert len(correct) == 4
+    assert selection["sample_id"].is_unique
+    # Every costly image is among the 50 costliest, which are the errors with loss above 50.
+    assert (costly["loss"] > 50).all()
+    assert (correct["predicted"] == correct["label"]).all()
+    # Costliest first within each row.
+    assert list(costly["loss"]) == sorted(costly["loss"], reverse=True)
+
+
+def test_inspection_selection_is_fixed_by_its_seed():
+    table = inspection_losses()
+
+    first = inspection_panel.inspection_selection(table, seed=3)
+    again = inspection_panel.inspection_selection(table, seed=3)
+    other = inspection_panel.inspection_selection(table, seed=4)
+
+    assert list(first["sample_id"]) == list(again["sample_id"])
+    assert list(first["sample_id"]) != list(other["sample_id"])
+
+
+def write_synthetic_images(table, directory):
+    """Write a small grey JPEG for every image of `table` and point `image_path` at it."""
+    directory.mkdir()
+    paths = []
+    for sample_id in table["sample_id"]:
+        path = directory / f"slo_fundus_{sample_id}.jpg"
+        Image.fromarray(np.full((24, 32), int(sample_id) % 256, dtype=np.uint8)).save(path)
+        paths.append(str(path))
+    return table.assign(image_path=paths)
+
+
+def test_report_writes_the_inspection_panel_from_the_dr_losses_and_images(
+    suite_dir, tmp_path, capsys
+):
+    table = write_synthetic_images(inspection_losses(), tmp_path / "images")
+    table.to_csv(loss_distribution.per_image_losses_path(suite_dir, "dr"), index=False)
+
+    run_report(suite_dir)
+
+    analysis = suite_dir / "analysis"
+    for suffix in (".pdf", ".png"):
+        assert (analysis / f"manual_inspection{suffix}").stat().st_size > 0
+    # The chosen images are listed by sample ID, so the text can refer to them.
+    chosen = pd.read_csv(analysis / "manual_inspection.csv", dtype={"sample_id": str})
+    assert list(chosen["row"]) == ["costliest"] * 8 + ["correct"] * 4
+    assert set(chosen["sample_id"]) <= set(table["sample_id"])
+    assert "manual inspection" not in capsys.readouterr().out
+
+
+def test_report_skips_the_inspection_panel_when_its_images_are_missing(suite_dir, capsys):
+    # The image paths of the synthetic table point nowhere, as when the data is not checked out.
+    table = inspection_losses()
+    table.to_csv(loss_distribution.per_image_losses_path(suite_dir, "dr"), index=False)
+
+    run_report(suite_dir)
+
+    assert not (suite_dir / "analysis" / "manual_inspection.pdf").exists()
+    assert not (suite_dir / "analysis" / "manual_inspection.csv").exists()
+    assert "12 of the 12 images of the manual inspection panel are missing" in (
+        capsys.readouterr().out
+    )

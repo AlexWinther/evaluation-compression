@@ -11,3 +11,8 @@ METHOD_LABELS = {
 TIER_LABELS = {"cheap": "Forest", "expensive": "Deep ensemble"}
 # Diseases in column and panel order.
 DISEASE_LABELS = {"dr": "DR", "glaucoma": "Glaucoma"}
+# Short names of each disease's class indices (see `config.CLASS_TO_IDX`) for image captions.
+CLASS_LABELS = {
+    "dr": {0: "Non-VT DR", 1: "VT DR"},
+    "glaucoma": {0: "No glaucoma", 1: "Glaucoma"},
+}
