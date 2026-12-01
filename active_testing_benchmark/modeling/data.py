@@ -12,16 +12,11 @@ from torch.utils.data import Dataset
 from torchcodec.decoders import decode_image
 
 from active_testing_benchmark.config import CLASS_TO_IDX, RAW_DATA_DIR
+from active_testing_benchmark.modeling.attribute_values import attribute_value
 
 SUBGROUP_COLUMNS = ("age", "gender", "race", "ethnicity", "language", "maritalstatus")
 POSSIBLE_SPLIT_TYPES = {"train", "training", "val", "validation", "test"}
 POSSIBLE_DISEASES = {"dr", "amd", "glaucoma"}
-
-
-def _text(value: object) -> str:
-    """Helper function to convert Null-like values to 'unknown'"""
-    text = str(value).strip()
-    return "unknown" if not text or text.lower() in {"nan", "none", "null"} else text
 
 
 def _age_group(age: str) -> str:
@@ -134,7 +129,7 @@ class FairVisionData(Dataset):
                 ids.append(sample_id)
                 paths.append(valid[0])
                 labels.append(float(self.class_to_idx[label]))
-                subgroups = {name: _text(record[name]) for name in SUBGROUP_COLUMNS}
+                subgroups = {name: attribute_value(record[name]) for name in SUBGROUP_COLUMNS}
                 subgroups["age_group"] = _age_group(subgroups["age"])
                 del subgroups["age"]
                 self.subgroups.append(subgroups)

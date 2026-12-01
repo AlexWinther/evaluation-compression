@@ -795,8 +795,8 @@ def subgroup_ratio_interval_plot(
     Hollow circles are the cheap surrogate tier and filled circles the expensive one, as in
     the ratio interval plot. Intervals are unadjusted, and the ratio is printed next to an
     interval when its Holm-adjusted p-value is below `alpha`, as in the ratio interval plot.
-    The overall risk has no Holm-adjusted p-value in the subgroup summary, so it is never
-    marked here.
+    The overall risk is marked from the `p_holm` of the overall analysis that
+    `statistics.with_overall_significance` carries into its row, and not marked without it.
     """
     expected_size = counts.groupby("group")["n"].max()
     groups = summary.loc[summary["attribute"] != "", ["attribute", "group"]].drop_duplicates()

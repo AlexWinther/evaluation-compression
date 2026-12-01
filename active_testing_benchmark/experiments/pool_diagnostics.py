@@ -16,6 +16,11 @@ from active_testing_benchmark.experiments.utils import (
     load_checkpoint,
     model_from_checkpoint,
 )
+from active_testing_benchmark.loss_concentration import (
+    costliest_images,
+    cross_entropy_losses,
+    top_fraction_count,
+)
 from active_testing_benchmark.modeling.data import FairVisionData
 from active_testing_benchmark.modeling.models import create_image_transform
 from active_testing_benchmark.modeling.train import (
@@ -24,8 +29,8 @@ from active_testing_benchmark.modeling.train import (
     split_dataset,
 )
 from active_testing_benchmark.reporting.suite import (
-    POOL_SPLITS,
     default_diagnostics_path,
+    evaluation_split,
     run_paths,
 )
 
@@ -61,18 +66,20 @@ def loss_concentration(
     any proposal built from the classifier's confidence.
     """
     log_probabilities, labels = predicted_log_probabilities(model, dataset, device, batch_size)
-    losses = -log_probabilities[np.arange(len(labels)), labels]
+    losses = cross_entropy_losses(log_probabilities, labels)
     misclassified = log_probabilities.argmax(1) != labels
-    top = np.argsort(-losses)[: max(1, round(top_fraction * len(losses)))]
+    top = costliest_images(
+        losses, labels, np.exp(log_probabilities), top_fraction_count(len(losses), top_fraction)
+    )
     return {
         "risk": float(losses.mean()),
         "top_fraction": top_fraction,
-        "top_loss_share": float(losses[top].sum() / losses.sum()),
+        "top_loss_share": top.loss_share,
         "misclassified": int(misclassified.sum()),
         "misclassified_loss_share": float(losses[misclassified].sum() / losses.sum()),
-        "top_misclassified": int(misclassified[top].sum()),
+        "top_misclassified": top.misclassified,
         # Confidence of the predicted class, high for confident errors.
-        "top_median_confidence": float(np.median(np.exp(log_probabilities[top].max(1)))),
+        "top_median_confidence": top.median_confidence,
         "class_counts": np.bincount(labels).tolist(),
     }
 
@@ -102,8 +109,9 @@ def run_pool_diagnostics(run: Path, device: str | None = None, output: Path | No
             fairvision_data_root=data_root,
         )
 
+    pool_split = evaluation_split(configuration, metadata_path)
     development = load("train")
-    pool = load(POOL_SPLITS[configuration["experiment"]])
+    pool = load(pool_split)
 
     def fit_surrogates(seed: int):
         fit, holdout = next(
@@ -142,7 +150,7 @@ def run_pool_diagnostics(run: Path, device: str | None = None, output: Path | No
         "checkpoint": str(checkpoint_path),
         "run_seed": run_seed,
         "checkpoint_seed": checkpoint_seed,
-        "pool_split": POOL_SPLITS[configuration["experiment"]],
+        "pool_split": pool_split,
         "pool": surrogate_diagnostics(
             model, auxiliary.surrogates, auxiliary.proxy, pool, device, batch_size
         ),

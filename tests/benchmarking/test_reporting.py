@@ -20,7 +20,8 @@ from active_testing_benchmark.reporting import (
     tables,
 )
 from active_testing_benchmark.reporting.__main__ import main
-from active_testing_benchmark.reporting.suite import LegacySuiteWarning, load_suite
+from active_testing_benchmark.reporting.suite import LegacySuiteWarning, SuiteError, load_suite
+from active_testing_benchmark.reporting.suite import evaluation_split as suite_evaluation_split
 from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
 
 METHODS = (
@@ -220,6 +221,17 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         assert statistics.OVERALL_GROUP in set(subgroups["group"])
         assert "gender=female" in set(subgroups["group"])
         assert {"p", "p_holm"} <= set(subgroups.columns)
+        # The overall row carries the Holm-adjusted p-value of the overall analysis.
+        overall_rows = subgroups[subgroups["group"] == statistics.OVERALL_GROUP]
+        assert set(overall_rows["p_holm_family"]) == {"overall"}
+        assert set(subgroups.drop(overall_rows.index)["p_holm_family"]) == {"subgroup"}
+        ratios = pd.read_csv(suite_dir / "analysis" / "ratio_table.csv")
+        method_name = {"kossen": "KossenActiveTesting", "ppat": "PredictionPoweredActiveTesting"}
+        expected = ratios[ratios["method"] == method_name[method]].set_index(
+            ["disease", "surrogate_tier"]
+        )["p_holm"]
+        carried = overall_rows.set_index(["disease", "surrogate_tier"])["p_holm"]
+        assert carried.sort_index().tolist() == pytest.approx(expected.sort_index().tolist())
     for suffix in (".pdf", ".png"):
         assert (suite_dir / "analysis" / f"ase_rmse{suffix}").stat().st_size > 0
     for name in ("ase_crossover", "friedman", "friedman_without_ase"):
@@ -232,6 +244,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
     assert {"p", "p_holm", "passes_gate"} <= set(gate.columns)
     wilcoxon = pd.read_csv(suite_dir / "analysis" / "wilcoxon_vs_uniform.csv")
     assert len(wilcoxon) == 4 * gate["passes_gate"].sum()
+    assert {"friedman_p_holm", "passes_gate"} <= set(wilcoxon.columns)
     assert "ActiveSurrogateEstimator" not in set(wilcoxon["method"])
     # Every output by name, and nothing else besides the copied benchmark run.
     copied_run = {path.name for path in suite_dir.glob("dr-forest-*")}
@@ -519,9 +532,10 @@ def subgroup_curves(kossen_scale):
                     for group, reference in groups.items():
                         labels = group_labels(group, tier, method, repetition, n_labels)
                         few_labels = labels <= 15
+                        is_estimated = method != statistics.BASELINE
                         group_error = (
                             100 * error
-                            if group == "race=black" and few_labels and method != statistics.BASELINE
+                            if group == "race=black" and few_labels and is_estimated
                             else error
                         )
                         row |= {
@@ -576,6 +590,72 @@ def test_subgroup_ratio_summary_holm_adjusts_over_every_group_and_across_group_r
     assert family["p_holm"].tolist() == pytest.approx([6 * 0.02] * 6)
     overall = summary[summary["group"] == statistics.OVERALL_GROUP]
     assert overall["p_holm"].isna().all()
+
+
+def test_overall_significance_carries_the_overall_p_holm_into_the_overall_row():
+    summary = pd.DataFrame(
+        [
+            subgroup_summary_row(statistics.OVERALL_GROUP, 0.71, 0.001, np.nan),
+            subgroup_summary_row("gender=female", 0.73, 0.01, 0.06),
+            subgroup_summary_row(statistics.ALL_GROUPS, 0.8, 0.02, 0.04),
+        ]
+    )
+    overall = pd.DataFrame(
+        [
+            {"disease": "dr", "surrogate_tier": "cheap", "method": method, "p_holm": p_holm}
+            for method, p_holm in (
+                ("KossenActiveTesting", 0.003),
+                ("PredictionPoweredActiveTesting", 0.9),
+            )
+        ]
+        + [
+            {
+                "disease": "dr",
+                "surrogate_tier": "expensive",
+                "method": "KossenActiveTesting",
+                "p_holm": 0.7,
+            }
+        ]
+    )
+
+    marked = statistics.with_overall_significance(summary, overall, "KossenActiveTesting")
+
+    rows = marked.set_index("group")
+    # The overall row takes the p_holm of the same disease, tier and method in the overall
+    # analysis. The subgroup family keeps its own Holm adjustment.
+    assert rows.loc[statistics.OVERALL_GROUP, "p_holm"] == pytest.approx(0.003)
+    assert rows.loc[statistics.OVERALL_GROUP, "p_holm_family"] == "overall"
+    assert rows.loc["gender=female", "p_holm"] == pytest.approx(0.06)
+    assert rows.loc[statistics.ALL_GROUPS, "p_holm"] == pytest.approx(0.04)
+    assert set(rows.drop(index=statistics.OVERALL_GROUP)["p_holm_family"]) == {"subgroup"}
+    assert summary["p_holm"].isna().iloc[0]  # the input is left unchanged
+
+
+def test_subgroup_ratio_interval_plot_marks_the_overall_row_from_the_overall_analysis():
+    summary = pd.DataFrame(
+        [
+            subgroup_summary_row(statistics.OVERALL_GROUP, 0.71, 0.001, np.nan),
+            subgroup_summary_row("gender=female", 0.73, 0.01, 0.06),
+        ]
+    )
+    overall = pd.DataFrame(
+        [
+            {
+                "disease": "dr",
+                "surrogate_tier": "cheap",
+                "method": "KossenActiveTesting",
+                "p_holm": 0.01,
+            }
+        ]
+    )
+    marked = statistics.with_overall_significance(summary, overall, "KossenActiveTesting")
+    counts = subgroup_counts("dr", {statistics.OVERALL_GROUP: (500, 41)})
+
+    figure = figures.subgroup_ratio_interval_plot(marked, counts)
+
+    texts = {text.get_text() for ax in figure.axes for text in ax.texts}
+    assert "0.71" in texts
+    assert "0.73" not in texts
 
 
 def synthetic_dr_metadata():
@@ -1031,6 +1111,9 @@ def test_gated_rank_tests_run_wilcoxon_only_in_settings_that_pass_the_friedman_g
     # All ten signs agree for every method: exact p = 2 / 2^10, and Holm over four tests.
     assert list(wilcoxon["p"]) == pytest.approx([2 / 1024] * 4)
     assert list(wilcoxon["p_holm"]) == pytest.approx([8 / 1024] * 4)
+    # Each Wilcoxon row records the gate its setting passed.
+    assert list(wilcoxon["friedman_p_holm"]) == pytest.approx([friedman.loc["dr", "p_holm"]] * 4)
+    assert wilcoxon["passes_gate"].all()
 
 
 def test_gated_rank_tests_give_an_empty_wilcoxon_table_when_no_setting_passes():
@@ -1040,6 +1123,7 @@ def test_gated_rank_tests_give_an_empty_wilcoxon_table_when_no_setting_passes():
     assert not friedman["passes_gate"].any()
     assert wilcoxon.empty
     assert {"disease", "surrogate_tier", "method", "p", "p_holm"} <= set(wilcoxon.columns)
+    assert {"friedman_p_holm", "passes_gate"} <= set(wilcoxon.columns)
 
 
 
@@ -1176,6 +1260,17 @@ def test_suite_pool_counts_use_the_evaluation_split_and_pool_size_of_each_diseas
         "glaucoma": {"n": 200, "pos": 50},
     }
     assert {"gender=female", "race=asian"} <= set(counts["group"])
+
+
+def test_evaluation_split_follows_the_protocol_and_rejects_an_unknown_experiment(tmp_path):
+    run_path = tmp_path / "dr-forest.json"
+
+    assert suite_evaluation_split({"experiment": "AT_dev"}, run_path) == "validation"
+    assert suite_evaluation_split({"experiment": "AT_final"}, run_path) == "test"
+    with pytest.raises(SuiteError, match=r"dr-forest\.json records the experiment 'AT_other'"):
+        suite_evaluation_split({"experiment": "AT_other"}, run_path)
+    with pytest.raises(SuiteError, match="records the experiment None"):
+        suite_evaluation_split({}, run_path)
 
 
 def test_legacy_suite_records_unknown_provenance_and_prints_a_summary(suite_dir, capsys):
@@ -1468,6 +1563,31 @@ def test_report_writes_the_inspection_panel_from_the_dr_losses_and_images(
     assert list(chosen["row"]) == ["costliest"] * 8 + ["correct"] * 4
     assert set(chosen["sample_id"]) <= set(table["sample_id"])
     assert "manual inspection" not in capsys.readouterr().out
+
+
+def test_report_writes_the_inspection_panel_only_for_a_development_suite(tmp_path, capsys):
+    # A final suite with DR losses and images: the panel belongs to the development suite.
+    directory = tmp_path / "final_suite"
+    directory.mkdir()
+    for disease in SEEDS:
+        for surrogate_kind, proxy_kind, oracle_noise in SUITE_SETTINGS:
+            write_benchmark_run(
+                directory, disease, surrogate_kind, proxy_kind, oracle_noise, experiment="AT_final"
+            )
+    table = write_synthetic_images(inspection_losses(), tmp_path / "images")
+    table.to_csv(loss_distribution.per_image_losses_path(directory, "dr"), index=False)
+
+    run_report(directory)
+
+    assert not (directory / "analysis" / "manual_inspection.pdf").exists()
+    assert not (directory / "analysis" / "manual_inspection.csv").exists()
+    # The loss distribution is still written for the final suite.
+    assert (directory / "analysis" / "loss_distribution.pdf").exists()
+    notes = [line for line in capsys.readouterr().out.splitlines() if "manual inspection" in line]
+    assert notes == [
+        "The manual inspection panel is skipped, since it shows the development suite (AT_dev) "
+        "and this suite ran AT_final."
+    ]
 
 
 def test_report_skips_the_inspection_panel_when_its_images_are_missing(suite_dir, capsys):

@@ -24,9 +24,10 @@ import numpy as np
 import pandas as pd
 
 from active_testing_benchmark.config import CLASS_TO_IDX
+from active_testing_benchmark.modeling.attribute_values import attribute_value
 from active_testing_benchmark.pool_allocation import class_allocation
 from active_testing_benchmark.reporting.statistics import OVERALL_GROUP, SUBGROUP_ATTRIBUTES
-from active_testing_benchmark.reporting.suite import POOL_SPLITS, ExperimentSuite, SuiteError
+from active_testing_benchmark.reporting.suite import ExperimentSuite, SuiteError, evaluation_split
 
 
 def metadata_path(fairvision_root: Path, disease: str) -> Path:
@@ -37,16 +38,6 @@ def metadata_path(fairvision_root: Path, disease: str) -> Path:
 def read_metadata(path: Path) -> pd.DataFrame:
     """Read a FairVision metadata CSV as text, as `modeling.data.FairVisionData` does."""
     return pd.read_csv(path, dtype=str, keep_default_na=False)
-
-
-def _attribute_value(value: object) -> str:
-    """The value of a protected attribute as the benchmark names its reporting group.
-
-    Mirrors `modeling.data._text`: surrounding spaces are removed and an empty or null
-    value becomes 'unknown'.
-    """
-    text = str(value).strip()
-    return "unknown" if not text or text.lower() in {"nan", "none", "null"} else text
 
 
 def expected_pool_counts(
@@ -86,7 +77,7 @@ def expected_pool_counts(
 
     rows = [{"group": OVERALL_GROUP, **expected.sum().to_dict()}]
     for attribute in attributes:
-        values = source[attribute].map(_attribute_value)
+        values = source[attribute].map(attribute_value)
         for value, sums in expected.groupby(values.to_numpy()).sum().iterrows():
             rows.append({"group": f"{attribute}={value}", **sums.to_dict()})
     return pd.DataFrame(rows, columns=["group", "n", "pos"])
@@ -114,16 +105,10 @@ def suite_pool_counts(suite: ExperimentSuite, fairvision_root: Path) -> pd.DataF
     frames = []
     for disease in diseases:
         run = next(run for run in suite.tier_runs() if run.setting.disease == disease)
-        experiment = run.configuration.get("experiment")
-        if experiment not in POOL_SPLITS:
-            raise SuiteError(
-                f"{run.metadata_path.name} records the experiment {experiment!r}, so its "
-                f"evaluation source is unknown. Expected one of {', '.join(POOL_SPLITS)}."
-            )
         counts = expected_pool_counts(
             read_metadata(metadata_path(fairvision_root, disease)),
             disease,
-            POOL_SPLITS[experiment],
+            evaluation_split(run.configuration, run.metadata_path),
             int(run.configuration["pool_size"]),
         )
         frames.append(counts.assign(disease=disease))

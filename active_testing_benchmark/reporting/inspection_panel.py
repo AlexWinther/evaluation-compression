@@ -23,6 +23,7 @@ from active_testing_benchmark.reporting.labels import CLASS_LABELS
 from active_testing_benchmark.reporting.loss_distribution import (
     COSTLIEST_N,
     costliest_first,
+    per_image_losses_hint,
     per_image_losses_path,
     read_per_image_losses,
 )
@@ -30,6 +31,9 @@ from active_testing_benchmark.reporting.suite import ExperimentSuite
 
 # The disease of the panel. DR is the disease whose loss concentrates in confident errors.
 INSPECTION_DISEASE = "dr"
+# The experiment whose suite the panel shows: the development protocol, whose evaluation
+# source is the validation split. Images of the final protocol's test split are not shown.
+INSPECTION_EXPERIMENT = "AT_dev"
 # Seed of the random draw of the images, fixed so the panel is the same in every report run.
 INSPECTION_SEED = 42
 # How many of the `COSTLIEST_N` costliest images the panel shows.
@@ -122,14 +126,32 @@ def inspection_panel_plot(
 def write_inspection_panel(suite: ExperimentSuite) -> list[Path]:
     """Write the panel figure and `SELECTION_FILENAME` into the analysis directory.
 
-    Writes nothing, and prints why and how to fix it, when the suite has no per-image loss
-    file of `INSPECTION_DISEASE` or an image of the selection is not found.
+    The panel shows only a development suite, whose `INSPECTION_DISEASE` runs are all of
+    `INSPECTION_EXPERIMENT`. For any other suite it prints a one-line note and writes
+    nothing. It also writes nothing, and prints why and how to fix it, when the suite has no
+    per-image loss file of `INSPECTION_DISEASE` or an image of the selection is not found.
     """
+    experiments = {
+        run.configuration.get("experiment")
+        for run in suite.runs
+        if run.setting.disease == INSPECTION_DISEASE
+    }
+    if experiments != {INSPECTION_EXPERIMENT}:
+        ran = (
+            f"ran {', '.join(sorted(map(str, experiments)))}"
+            if experiments
+            else f"has no {INSPECTION_DISEASE} runs"
+        )
+        print(
+            f"The manual inspection panel is skipped, since it shows the development suite "
+            f"({INSPECTION_EXPERIMENT}) and this suite {ran}."
+        )
+        return []
     losses_path = per_image_losses_path(suite.directory, INSPECTION_DISEASE)
     if not losses_path.exists():
         print(
-            f"No {INSPECTION_DISEASE} loss file in {suite.directory}, so the manual inspection "
-            f"panel is skipped. Write it with `just per-image-losses {suite.directory}`."
+            f"No {INSPECTION_DISEASE} loss file in {suite.directory}, so the manual "
+            f"inspection panel is skipped. {per_image_losses_hint(suite.directory)}"
         )
         return []
     selection = inspection_selection(read_per_image_losses(losses_path))

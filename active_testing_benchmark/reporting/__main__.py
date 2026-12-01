@@ -109,7 +109,7 @@ def write_outputs(
     ).merge(diagnostics, on=statistics.RUN_KEYS, how="left")
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
-    written += write_subgroup_outputs(suite, counts, n_boot, seed)
+    written += write_subgroup_outputs(suite, counts, summary, n_boot, seed)
     written += write_appendix_tables(suite, diagnostics)
     written += loss_distribution.write_loss_distribution(suite)
     written += inspection_panel.write_inspection_panel(suite)
@@ -125,7 +125,8 @@ def write_outputs(
 def write_appendix_tables(suite: ExperimentSuite, diagnostics: pd.DataFrame) -> list[Path]:
     """Write the label allocation table (Appendix C.3) and the diagnostics table (C.4).
 
-    `diagnostics` is `suite.surrogate_diagnostics(suite)`, with the variance gains as recorded.
+    `diagnostics` is the table that `reporting.suite.surrogate_diagnostics` returns for
+    `suite`, with the variance gains as the benchmark records them.
     """
     allocation = statistics.label_allocation(
         label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
@@ -147,17 +148,27 @@ def write_appendix_tables(suite: ExperimentSuite, diagnostics: pd.DataFrame) -> 
 
 
 def write_subgroup_outputs(
-    suite: ExperimentSuite, counts: pd.DataFrame, n_boot: int, seed: int
+    suite: ExperimentSuite,
+    counts: pd.DataFrame,
+    overall_summary: pd.DataFrame,
+    n_boot: int,
+    seed: int,
 ) -> list[Path]:
     """Write `subgroup_ratio_summary_<method>.csv` and `subgroup_ratio_intervals_<method>`.
 
     `counts` are the expected pool counts of `pool_counts.suite_pool_counts`, shown in the
-    figures next to each group.
+    figures next to each group. `overall_summary` is the overall analysis of
+    `statistics.geo_mean_ratio_summary`, whose Holm-adjusted p-value of each method marks
+    the overall risk row (`statistics.with_overall_significance`).
     """
     curves = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     written = []
     for name, method in SUBGROUP_METHODS.items():
-        summary = statistics.subgroup_ratio_summary(curves, method, n_boot=n_boot, seed=seed)
+        summary = statistics.with_overall_significance(
+            statistics.subgroup_ratio_summary(curves, method, n_boot=n_boot, seed=seed),
+            overall_summary,
+            method,
+        )
         csv_path = suite.analysis_dir / f"subgroup_ratio_summary_{name}.csv"
         summary.to_csv(csv_path, index=False)
         written.append(csv_path)

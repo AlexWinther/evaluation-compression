@@ -32,6 +32,11 @@ import pandas as pd
 from scipy.stats import gaussian_kde
 import seaborn as sns
 
+from active_testing_benchmark.loss_concentration import (
+    costliest_images,
+    costliest_order,
+    top_fraction_count,
+)
 from active_testing_benchmark.reporting.figures import (
     DISEASE_COLORS,
     FULL_WIDTH,
@@ -60,6 +65,11 @@ def per_image_losses_path(suite_dir: Path, disease: str) -> Path:
     return Path(suite_dir) / f"per_image_losses_{disease}.csv"
 
 
+def per_image_losses_hint(suite_dir: Path) -> str:
+    """The sentence that tells how to write the per-image losses of a suite."""
+    return f"The per-image losses are written by `just per-image-losses {suite_dir}`."
+
+
 def read_per_image_losses(path: Path) -> pd.DataFrame:
     """Read a per-image loss file (see the module docstring for its columns)."""
     return pd.read_csv(path, dtype={"sample_id": str})
@@ -67,7 +77,13 @@ def read_per_image_losses(path: Path) -> pd.DataFrame:
 
 def costliest_first(losses: pd.Series) -> pd.Series:
     """The losses sorted from the costliest image to the cheapest, ties in file order."""
-    return losses.sort_values(ascending=False, kind="stable")
+    return losses.iloc[costliest_order(losses.to_numpy())]
+
+
+def probability_matrix(table: pd.DataFrame) -> np.ndarray:
+    """The `probability_<k>` columns of a per-image loss table, one column per class index."""
+    n_classes = sum(column.startswith("probability_") for column in table.columns)
+    return table[[f"probability_{index}" for index in range(n_classes)]].to_numpy()
 
 
 def loss_concentration_numbers(
@@ -80,27 +96,27 @@ def loss_concentration_numbers(
     - `costliest_misclassified`: how many of the `costliest_n` costliest images are
       misclassified. With fewer images than `costliest_n`, every image counts.
     - `costliest_median_wrong_class_confidence`: the median probability that the model gives
-      its predicted, wrong class over those misclassified images. A high value means confident
-      errors, which a proposal built from the model's own confidence rarely looks for. It is
-      NaN when none of the costliest images is misclassified.
+      its predicted, wrong class over those misclassified images. NaN when none of the
+      costliest images is misclassified.
+
+    The numbers come from `loss_concentration.costliest_images`, which the pool diagnostics
+    use as well.
     """
-    order = costliest_first(table["loss"]).index
-    n_top = max(1, round(top_fraction * len(table)))
-    costliest = table.loc[order[:costliest_n]]
-    errors = costliest[costliest["predicted"] != costliest["label"]]
-    wrong_class_confidence = [
-        error[f"probability_{int(error['predicted'])}"] for _, error in errors.iterrows()
-    ]
+    losses = table["loss"].to_numpy()
+    labels = table["label"].to_numpy()
+    probabilities = probability_matrix(table)
+    top = costliest_images(
+        losses, labels, probabilities, top_fraction_count(len(table), top_fraction)
+    )
+    costliest = costliest_images(losses, labels, probabilities, costliest_n)
     return {
         "n_images": len(table),
-        "risk": float(table["loss"].mean()),
+        "risk": float(losses.mean()),
         "top_fraction": top_fraction,
-        "top_loss_share": float(table.loc[order[:n_top], "loss"].sum() / table["loss"].sum()),
-        "costliest_n": len(costliest),
-        "costliest_misclassified": len(errors),
-        "costliest_median_wrong_class_confidence": (
-            float(np.median(wrong_class_confidence)) if wrong_class_confidence else np.nan
-        ),
+        "top_loss_share": top.loss_share,
+        "costliest_n": costliest.count,
+        "costliest_misclassified": costliest.misclassified,
+        "costliest_median_wrong_class_confidence": costliest.median_wrong_class_confidence,
     }
 
 
@@ -185,8 +201,7 @@ def write_loss_distribution(suite: ExperimentSuite) -> list[Path]:
     if missing:
         print(
             f"No per-image losses for {', '.join(missing)} in {suite.directory}, so the "
-            f"loss distribution leaves them out. Write them with "
-            f"`just per-image-losses {suite.directory}`."
+            f"loss distribution leaves them out. {per_image_losses_hint(suite.directory)}"
         )
     tables = {
         disease: read_per_image_losses(path)

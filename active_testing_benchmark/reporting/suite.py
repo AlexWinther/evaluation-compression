@@ -60,6 +60,21 @@ def run_paths(run: Path) -> tuple[Path, Path]:
     return stem.with_name(stem.name + ".csv"), stem.with_name(stem.name + ".json")
 
 
+def evaluation_split(configuration: dict[str, Any], metadata_path: Path) -> str:
+    """The evaluation source split of a benchmark run, from its `experiment` (`POOL_SPLITS`).
+
+    `metadata_path` is the run's metadata JSON, named in the error. Raises a SuiteError when
+    the run records no experiment or one whose evaluation source is unknown.
+    """
+    experiment = configuration.get("experiment")
+    if experiment not in POOL_SPLITS:
+        raise SuiteError(
+            f"{Path(metadata_path).name} records the experiment {experiment!r}, so its "
+            f"evaluation source is unknown. Expected one of {', '.join(POOL_SPLITS)}."
+        )
+    return POOL_SPLITS[experiment]
+
+
 def default_diagnostics_path(run_path: Path) -> Path:
     """Where `experiments.pool_diagnostics` saves the diagnostics for a run."""
     curves_path, _ = run_paths(run_path)

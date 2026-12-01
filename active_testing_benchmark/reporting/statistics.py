@@ -23,6 +23,9 @@ SURROGATE_METHODS = (
     "PredictionPoweredActiveTesting",
     "ActiveSurrogateEstimator",
 )
+# Every method of a surrogate-tier benchmark run in table order, uniform sampling first, as
+# the method the others are read against.
+ALL_METHODS = (BASELINE, *SURROGATE_FREE_METHODS, *SURROGATE_METHODS)
 # The surrogate tier recorded for surrogate-free methods once the tiers are merged.
 NO_SURROGATE_TIER = "none"
 
@@ -510,7 +513,8 @@ def subgroup_ratio_summary(
     interval. `p_holm` adjusts `p` over the subgroup family of this method: every reporting
     group row and every `ALL_GROUPS` row, across diseases and tiers (24 tests for two
     diseases, two tiers and five groups that pass the label rule). The overall risk row has
-    no `p_holm`, since `geo_mean_ratio_summary` tests the overall risk in its own family.
+    no `p_holm` here, since `geo_mean_ratio_summary` tests the overall risk in its own family.
+    `with_overall_significance` carries that family's `p_holm` into the overall row.
 
     Returns one row per disease, tier and group with the columns `disease`,
     `surrogate_tier`, `attribute`, `group`, `pool_n` (mean group size in a pool),
@@ -616,6 +620,33 @@ def subgroup_ratio_summary(
     return summary
 
 
+def with_overall_significance(
+    summary: pd.DataFrame, overall_summary: pd.DataFrame, method: str
+) -> pd.DataFrame:
+    """The subgroup summary of `method` with the overall analysis's `p_holm` in its overall row.
+
+    `summary` comes from `subgroup_ratio_summary` and `overall_summary` from
+    `geo_mean_ratio_summary`. The overall risk row takes the `p_holm` of the same disease,
+    surrogate tier and method in the overall analysis, so the subgroup figures mark it as
+    Holm-significant exactly when the overall analysis does. Its significance therefore
+    comes from the overall analysis, and the overall row does not join the subgroup Holm
+    family. The added column `p_holm_family` says which family each `p_holm` belongs to:
+    `overall` for the overall row and `subgroup` for every other row.
+
+    The overall row's ratio and interval are still those of `subgroup_ratio_summary`, which
+    compares only the budgets of more than `SUBGROUP_LABEL_THRESHOLD` labels, whereas the
+    overall analysis uses every budget. The two can therefore differ slightly.
+    """
+    keys = ["disease", "surrogate_tier"]
+    overall_p_holm = overall_summary[overall_summary["method"] == method].set_index(keys)["p_holm"]
+    marked = summary.copy()
+    is_overall = marked["group"] == OVERALL_GROUP
+    overall_keys = pd.MultiIndex.from_frame(marked.loc[is_overall, keys])
+    marked.loc[is_overall, "p_holm"] = overall_p_holm.reindex(overall_keys).to_numpy()
+    marked["p_holm_family"] = np.where(is_overall, "overall", "subgroup")
+    return marked
+
+
 # The label allocation of Appendix C.3: how many labels each method spends inside each group
 # of `ALLOCATION_ATTRIBUTE` once `ALLOCATION_N_LABELS` labels are spent. It answers whether the
 # active methods starve small groups. One tier keeps the table small, and the expensive tier is
@@ -623,8 +654,6 @@ def subgroup_ratio_summary(
 ALLOCATION_ATTRIBUTE = "race"
 ALLOCATION_N_LABELS = 100
 ALLOCATION_TIER = "expensive"
-# Methods in table order: uniform first, as the allocation the others are read against.
-ALLOCATION_METHODS = (BASELINE, *SURROGATE_FREE_METHODS, *SURROGATE_METHODS)
 
 
 def label_allocation(
@@ -640,7 +669,7 @@ def label_allocation(
     `surrogate_tier` at `n_labels` labels are used, and the counts are averaged over the
     repetitions. Returns one row per disease, method and group with the columns `disease`,
     `surrogate_tier`, `method`, `group`, `n_labels`, `mean_labels` and `pool_n` (mean group
-    size in a pool). Methods follow `ALLOCATION_METHODS` and groups the descending pool size.
+    size in a pool). Methods follow `ALL_METHODS` and groups the descending pool size.
     Fails when no row of `surrogate_tier` has `n_labels` labels.
     """
     prefix = f"n_labels_{attribute}="
@@ -658,7 +687,7 @@ def label_allocation(
     for disease, in_disease in at_budget.groupby("disease"):
         pool_n = {group: in_disease[f"pool_n_{group}"].mean() for group in groups}
         by_size = sorted(groups, key=lambda group: pool_n[group], reverse=True)
-        for method in ALLOCATION_METHODS:
+        for method in ALL_METHODS:
             in_method = in_disease[in_disease["method"] == method]
             if in_method.empty:
                 continue

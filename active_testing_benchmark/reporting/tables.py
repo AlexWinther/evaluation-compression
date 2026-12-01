@@ -6,7 +6,7 @@ import pandas as pd
 
 from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
 from active_testing_benchmark.reporting.statistics import (
-    ALLOCATION_METHODS,
+    ALL_METHODS,
     ALPHA,
     BASELINE,
     NO_SURROGATE_TIER,
@@ -178,7 +178,7 @@ def allocation_table_latex(allocation: pd.DataFrame) -> str:
         r"\midrule",
     ]
     present = set(allocation["method"])
-    for method in [method for method in ALLOCATION_METHODS if method in present]:
+    for method in [method for method in ALL_METHODS if method in present]:
         entries = [
             f"{cells[(method, disease, group)]:.1f}"
             for disease in diseases
@@ -199,7 +199,9 @@ DIAGNOSTIC_LABELS = {
     "kossen_predicted_variance_ratio": "Kossen predicted variance ratio",
     "ase_relative_bias": "ASE relative bias",
     "ppat_proxy_correlation": "PPAT proxy correlation",
-    "target_predicted_variance_ratio": "Classifier as own surrogate predicted variance ratio",
+    "target_predicted_variance_ratio": (
+        "Model under test as own surrogate predicted variance ratio"
+    ),
     "confidence_oracle_predicted_variance_ratio": (
         "Best confidence-only proposal predicted variance ratio"
     ),

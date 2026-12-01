@@ -21,16 +21,19 @@ import torch
 from torch.utils.data import Dataset
 
 from active_testing_benchmark.config import CLASS_TO_IDX
-from active_testing_benchmark.experiments.pool_diagnostics import (
-    POOL_SPLITS,
-    predicted_log_probabilities,
-)
+from active_testing_benchmark.experiments.pool_diagnostics import predicted_log_probabilities
 from active_testing_benchmark.experiments.utils import load_checkpoint, model_from_checkpoint
+from active_testing_benchmark.loss_concentration import cross_entropy_losses
 from active_testing_benchmark.modeling.data import FairVisionData
 from active_testing_benchmark.modeling.models import create_image_transform
 from active_testing_benchmark.modeling.train import TrainingConfig
 from active_testing_benchmark.reporting.loss_distribution import per_image_losses_path
-from active_testing_benchmark.reporting.suite import BenchmarkRun, SuiteError, load_suite
+from active_testing_benchmark.reporting.suite import (
+    BenchmarkRun,
+    SuiteError,
+    evaluation_split,
+    load_suite,
+)
 
 
 def per_image_losses(
@@ -52,7 +55,7 @@ def per_image_losses(
     )
     for index in range(log_probabilities.shape[1]):
         table[f"probability_{index}"] = np.exp(log_probabilities[:, index])
-    table["loss"] = -log_probabilities[np.arange(len(labels)), labels]
+    table["loss"] = cross_entropy_losses(log_probabilities, labels)
     return table
 
 
@@ -84,16 +87,17 @@ def write_per_image_losses(suite_dir: Path, device: str | None = None) -> list[P
         configuration = run.configuration
         checkpoint_path = Path(run.metadata["training"]["checkpoint_path"])
         training = TrainingConfig(**configuration["training"])
+        split = evaluation_split(configuration, run.metadata_path)
         evaluation_source = FairVisionData(
             disease=disease,
-            split=POOL_SPLITS[configuration["experiment"]],
+            split=split,
             transform=create_image_transform(training.image_size, training=False),
             class_to_idx=CLASS_TO_IDX[disease],
             fairvision_data_root=Path(configuration["data_root"]),
         )
         logger.info(
             f"Computing per-image losses of {checkpoint_path} on {len(evaluation_source)} "
-            f"{disease} images of the {POOL_SPLITS[configuration['experiment']]} split"
+            f"{disease} images of the {split} split"
         )
         model = model_from_checkpoint(load_checkpoint(checkpoint_path), device)
         table = per_image_losses(model, evaluation_source, device, training.batch_size)
