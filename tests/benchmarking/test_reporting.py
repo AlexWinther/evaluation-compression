@@ -15,6 +15,7 @@ from active_testing_benchmark.reporting import (
     loss_distribution,
     rank_tests,
     statistics,
+    tables,
 )
 from active_testing_benchmark.reporting.__main__ import main
 from active_testing_benchmark.reporting.suite import LegacySuiteWarning, load_suite
@@ -39,12 +40,22 @@ SUITE_SETTINGS = (
 )
 
 
+def race_labels(attribute, n_labels):
+    """Labels of Black patients in the synthetic suite, by the attribute of the row.
+
+    Shared rows give them a quarter of the labels and rows stratified on race half of them.
+    Rows stratified on gender give them none, so a table that read them would show zero.
+    """
+    return {"shared": n_labels // 4, "race": n_labels // 2, "gender": 0}[attribute]
+
+
 def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_noise, **design):
     """Save a tiny benchmark run (curves CSV and metadata JSON) as `at_benchmarking` does.
 
-    Four repetitions at budgets 5 and 10 of a pool of 20. Uniform and the stratified methods
+    Four repetitions at budgets 50 and 100 of a pool of 200. Uniform and the stratified methods
     draw their errors from the disease seed alone, so they agree between the surrogate tiers as
     they do in a real suite. Stratified rows also appear for a second attribute, which reporting ignores.
+    `race_labels` gives the labels of Black patients, which differ between the stratifications.
     """
     configuration = {
         "disease": disease,
@@ -53,8 +64,8 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
         "oracle_noise": oracle_noise,
         "seed": SEEDS[disease],
         "repetitions": 4,
-        "pool_size": 20,
-        "budget": 10,
+        "pool_size": 200,
+        "budget": 100,
         "pool_sampling": "class_stratified",
         **design,
     }
@@ -67,7 +78,8 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
             surrogate_free = stratified or method == "UniformSampleMean"
             rng = shared_rng if surrogate_free else tier_rng
             for attribute in ("gender", "race") if stratified else ("shared",):
-                for n_labels in (5, 10):
+                for n_labels in (50, 100):
+                    black = race_labels(attribute, n_labels)
                     rows.append(
                         {
                             "n_labels": n_labels,
@@ -77,13 +89,18 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
                             "risk_objective": "unweighted_cross_entropy",
                             "repetition": repetition,
                             "seed": configuration["seed"],
-                            "pool_size": 20,
+                            "pool_size": 200,
                             "reference_risk": 0.5,
                             # One subgroup with more than 15 labels at every budget.
                             "risk gender=female": 0.4 + rng.normal(scale=0.1),
                             "reference_risk gender=female": 0.4,
                             "n_labels_gender=female": 16,
                             "pool_n_gender=female": 20,
+                            # Race groups with labels only, so no subgroup risk.
+                            "n_labels_race=white": n_labels - black,
+                            "n_labels_race=black": black,
+                            "pool_n_race=white": 150,
+                            "pool_n_race=black": 50,
                         }
                     )
     stem = f"{disease}-{surrogate_kind}-{oracle_noise}-{len(list(directory.glob('*.json')))}"
@@ -147,10 +164,11 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
             assert (suite_dir / "analysis" / f"{figure}{suffix}").stat().st_size > 0
     for method in ("kossen", "ppat"):
         subgroups = pd.read_csv(suite_dir / "analysis" / f"subgroup_ratio_summary_{method}.csv")
-        # Per disease and tier: the one subgroup and the mean over groups. The overall risk is
-        # left out, since budgets of 5 and 10 labels are under the subgroup label threshold.
-        assert len(subgroups) == 2 * 2 * 2
-        assert statistics.OVERALL_GROUP not in set(subgroups["group"])
+        # Per disease and tier: the overall risk, the one subgroup and the mean over groups.
+        # The overall risk is compared, since budgets of 50 and 100 labels are above the
+        # subgroup label threshold.
+        assert len(subgroups) == 2 * 2 * 3
+        assert statistics.OVERALL_GROUP in set(subgroups["group"])
         assert "gender=female" in set(subgroups["group"])
         assert {"p", "p_holm"} <= set(subgroups.columns)
     for suffix in (".pdf", ".png"):
@@ -169,9 +187,9 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
     # Every output by name, and nothing else besides the copied benchmark run.
     copied_run = {path.name for path in suite_dir.glob("dr-forest-*")}
     outputs = {path.name for path in (suite_dir / "analysis").iterdir()} - copied_run
-    tables = ("ratio_table", "band_ratio_table")
+    table_names = ("ratio_table", "band_ratio_table", "allocation_table", "diagnostics_table")
     assert outputs == {
-        *(f"{table}.{suffix}" for table in tables for suffix in ("tex", "csv")),
+        *(f"{table}.{suffix}" for table in table_names for suffix in ("tex", "csv")),
         *(f"{figure}.{suffix}" for figure in (*figures, "ase_rmse") for suffix in ("pdf", "png")),
         "ase_crossover.csv",
         "friedman.csv",
@@ -182,6 +200,33 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "surrogate_quality.csv",
         "provenance.json",
     }
+
+
+def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_settings(suite_dir):
+    run_report(suite_dir)
+
+    analysis = suite_dir / "analysis"
+    allocation = pd.read_csv(analysis / "allocation_table.csv")
+    assert set(allocation["n_labels"]) == {100}
+    assert set(allocation["surrogate_tier"]) == {"expensive"}
+    black = allocation[allocation["group"] == "race=black"].set_index(["disease", "method"])
+    # Six methods per disease. The stratified methods are those stratified on race, which
+    # give Black patients half of the 100 labels, and every other method gives them a quarter.
+    assert len(black) == 2 * 6
+    for disease in SEEDS:
+        assert black.loc[(disease, "UniformSampleMean"), "mean_labels"] == 25
+        assert black.loc[(disease, "StratifiedSampleMeanBalanced"), "mean_labels"] == 50
+    assert (analysis / "allocation_table.tex").read_text().startswith(r"\begin{tabular}")
+
+    diagnostics = pd.read_csv(analysis / "diagnostics_table.csv")
+    # Eight diagnostics in each of the four real settings, with no oracle surrogate.
+    assert len(diagnostics) == 8 * 2 * 2
+    ratios = diagnostics[diagnostics["diagnostic"] == "kossen_predicted_variance_ratio"]
+    metadata = json.loads(next(suite_dir.glob("dr-forest-*.json")).read_text())
+    expected = 1 / metadata["surrogate_diagnostics"]["kossen_variance_gain"]
+    dr_cheap = ratios[(ratios["disease"] == "dr") & (ratios["surrogate_tier"] == "cheap")]
+    assert dr_cheap["value"].tolist() == pytest.approx([expected])
+    assert "gain" not in (analysis / "diagnostics_table.tex").read_text().lower()
 
 
 def test_surrogate_quality_relates_every_benchmark_run_to_its_surrogate_diagnostics(suite_dir):
@@ -468,7 +513,6 @@ def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_
     assert (black["first_n_labels"], black["n_budgets"]) == (60, 1)
 
 
-
 def test_subgroup_ratio_summary_holm_adjusts_over_every_group_and_across_group_row():
     summary = statistics.subgroup_ratio_summary(
         subgroup_curves(kossen_scale=0.5), "KossenActiveTesting", n_boot=50, seed=0
@@ -518,6 +562,146 @@ def test_subgroup_ratio_interval_plot_marks_the_intervals_that_are_significant_a
     texts = {text.get_text() for ax in figure.axes for text in ax.texts}
     assert {"0.62", "1.37"} <= texts
     assert not {"0.71", "0.73"} & texts
+
+
+# Labels per race group (White, Black, Asian) at 100 labels in the expensive tier, for the
+# two repetitions of `allocation_curves`.
+EXPENSIVE_ALLOCATION_AT_100 = {
+    "UniformSampleMean": ((76, 16, 8), (74, 18, 8)),
+    "KossenActiveTesting": ((74, 20, 6), (70, 22, 8)),
+    "StratifiedSampleMeanBalanced": ((33, 33, 34), (33, 34, 33)),
+}
+
+
+def allocation_curves():
+    """Race allocation curves of DR, as `suite.label_allocation_curves` returns them.
+
+    Two repetitions in both tiers at 50 and 100 labels, in a pool of 70 White, 20 Black and
+    10 Asian patients. At 100 labels in the expensive tier the counts are those of
+    `EXPENSIVE_ALLOCATION_AT_100`. Everywhere else every group has 10 labels, so a table that
+    read the cheap tier or the budget of 50 labels would show other numbers.
+    """
+    groups = ("race=white", "race=black", "race=asian")
+    pool = dict(zip(groups, (70, 20, 10)))
+    rows = []
+    for tier in ("cheap", "expensive"):
+        for method, repetitions in EXPENSIVE_ALLOCATION_AT_100.items():
+            for repetition, counts_at_100 in enumerate(repetitions, start=1):
+                for n_labels in (50, 100):
+                    at_100 = tier == "expensive" and n_labels == 100
+                    counts = counts_at_100 if at_100 else (10, 10, 10)
+                    rows.append(
+                        {
+                            "disease": "dr",
+                            "surrogate_tier": tier,
+                            "method": method,
+                            "repetition": repetition,
+                            "n_labels": n_labels,
+                            "pool_size": 100,
+                            **{f"n_labels_{g}": count for g, count in zip(groups, counts)},
+                            **{f"pool_n_{g}": size for g, size in pool.items()},
+                        }
+                    )
+    return pd.DataFrame(rows)
+
+
+def test_label_allocation_averages_the_labels_per_group_at_100_labels_in_the_expensive_tier():
+    allocation = statistics.label_allocation(allocation_curves(), "race")
+
+    rows = allocation.set_index(["method", "group"])["mean_labels"]
+    assert set(allocation["n_labels"]) == {100}
+    assert set(allocation["surrogate_tier"]) == {"expensive"}
+    assert rows[("UniformSampleMean", "race=white")] == pytest.approx(75)
+    assert rows[("UniformSampleMean", "race=black")] == pytest.approx(17)
+    assert rows[("UniformSampleMean", "race=asian")] == pytest.approx(8)
+    assert rows[("KossenActiveTesting", "race=black")] == pytest.approx(21)
+    assert rows[("KossenActiveTesting", "race=asian")] == pytest.approx(7)
+    assert rows[("StratifiedSampleMeanBalanced", "race=asian")] == pytest.approx(33.5)
+    pool_n = allocation.set_index(["method", "group"])["pool_n"]
+    assert pool_n[("KossenActiveTesting", "race=white")] == pytest.approx(70)
+    # Uniform first, then the order of the ratio table, and the groups by pool size.
+    assert list(allocation["method"].unique()) == [
+        "UniformSampleMean",
+        "StratifiedSampleMeanBalanced",
+        "KossenActiveTesting",
+    ]
+    assert list(allocation["group"].unique()) == ["race=white", "race=black", "race=asian"]
+
+
+def test_label_allocation_fails_without_rows_at_the_label_count():
+    with pytest.raises(ValueError, match="No expensive tier rows at 80 labels"):
+        statistics.label_allocation(allocation_curves(), "race", n_labels=80)
+
+
+def test_allocation_table_has_a_row_per_method_and_a_column_per_disease_and_group():
+    dr = allocation_curves()
+    curves = pd.concat([dr, dr.assign(disease="glaucoma")], ignore_index=True)
+    allocation = statistics.label_allocation(curves, "race")
+
+    latex = tables.allocation_table_latex(allocation)
+
+    lines = latex.splitlines()
+    assert lines[0] == r"\begin{tabular}{lcccccc}" and lines[-1] == r"\end{tabular}"
+    assert r"\multicolumn{3}{c}{DR} & \multicolumn{3}{c}{Glaucoma}" in latex
+    assert "Method & White & Black & Asian & White & Black & Asian" in latex
+    method_rows = [line for line in lines if line.split(" & ")[0] in {"Uniform", "Kossen"}]
+    assert method_rows == [
+        r"Uniform & 75.0 & 17.0 & 8.0 & 75.0 & 17.0 & 8.0 \\",
+        r"Kossen & 72.0 & 21.0 & 7.0 & 72.0 & 21.0 & 7.0 \\",
+    ]
+    assert r"Stratified (bal.) & 33.0 & 33.5 & 33.5" in latex
+
+
+def diagnostics_run(disease, surrogate_kind, proxy_kind, **diagnostics):
+    """One row of `suite.surrogate_diagnostics`, with variance gains as the benchmark records."""
+    setting = {"surrogate_kind": surrogate_kind, "proxy_kind": proxy_kind, "oracle_noise": 0.0}
+    return {"disease": disease, **setting, **diagnostics}
+
+
+def test_diagnostics_table_shows_the_four_real_settings_with_predicted_variance_ratios():
+    real = {
+        "kossen_score_spearman": -0.08,
+        "kossen_variance_gain": 0.9,
+        "oracle_variance_gain": 58.0,
+        "target_variance_gain": 0.81,
+        "confidence_oracle_variance_gain": 1.25,
+        "ase_relative_bias": 0.2,
+        "ppat_proxy_correlation": 0.13,
+        "surrogate_nll": 0.3,
+    }
+    diagnostics = pd.DataFrame(
+        [
+            *(
+                diagnostics_run(disease, *kinds, **real)
+                for disease in ("dr", "glaucoma")
+                for kinds in (("forest", "imagenet_probe"), ("resnet_ensemble", "resnet_ensemble"))
+            ),
+            # An oracle surrogate belongs to no tier and is left out.
+            diagnostics_run("dr", "oracle", "oracle", **real | {"kossen_variance_gain": 50.0}),
+        ]
+    ).assign(kossen_error_auc=[0.78, 0.83, None, 0.65, 1.0])
+
+    frame = tables.diagnostics_table_csv(diagnostics)
+    latex = tables.diagnostics_table_latex(frame)
+
+    # Eight diagnostics in each of the four real settings.
+    assert len(frame) == 8 * 4
+    assert set(frame["surrogate_tier"]) == {"cheap", "expensive"}
+    values = frame.set_index(["disease", "surrogate_tier", "diagnostic"])["value"]
+    # Every variance gain is shown as its inverse: 0.9 becomes 1.11 and 58 becomes 0.017.
+    assert values[("dr", "cheap", "kossen_predicted_variance_ratio")] == pytest.approx(1 / 0.9)
+    assert values[("dr", "cheap", "oracle_predicted_variance_ratio")] == pytest.approx(1 / 58)
+    assert not frame["diagnostic"].str.contains("gain").any()
+    assert "gain" not in latex.lower()
+    rows = {line.split(" & ")[0]: line for line in latex.splitlines() if " & " in line}
+    assert rows["Kossen predicted variance ratio"].endswith(" & ".join(["1.11"] * 4) + r" \\")
+    assert rows["Perfect oracle predicted variance ratio"].count("0.017") == 4
+    assert rows["ASE relative bias"].count(r"+20\%") == 4
+    assert rows["Kossen score Spearman correlation"].count("$-$0.08") == 4
+    # Glaucoma with the forest has no error AUC, shown as a dash.
+    assert rows["Kossen score error AUC"].endswith(r"0.78 & 0.83 & -- & 0.65 \\")
+    diagnostic_rows = [line for line in latex.splitlines() if line.endswith(r"\\")][2:]
+    assert len(diagnostic_rows) == 8
 
 ASE_BUDGETS = (0.1, 0.2, 0.3, 0.4)
 
@@ -724,7 +908,7 @@ def test_report_fails_on_a_duplicate_setting_and_names_it(suite_dir):
 def test_report_fails_on_a_design_mismatch_within_a_disease_and_names_the_run(suite_dir):
     run = write_benchmark_run(suite_dir, "dr", "noisy_oracle", "noisy_oracle", 0.2, budget=8)
 
-    with pytest.raises(SystemExit, match=f"{run.name}.json.*budget=8 vs 10"):
+    with pytest.raises(SystemExit, match=f"{run.name}.json.*budget=8 vs 100"):
         main([str(suite_dir), "--n-boot", "50"])
 
 

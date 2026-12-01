@@ -448,3 +448,47 @@ def subgroup_curves(suite: ExperimentSuite, attributes: tuple[str, ...]) -> pd.D
     if not frames:
         raise SuiteError(f"No benchmark run with a surrogate tier in {suite.directory}.")
     return pd.concat(frames, ignore_index=True)
+
+
+def label_allocation_curves(suite: ExperimentSuite, attribute: str) -> pd.DataFrame:
+    """Labels per reporting group of `attribute` of every surrogate-tier benchmark run.
+
+    One row per disease, surrogate tier, repetition, budget and method, with the
+    `n_labels_<group>` and `pool_n_<group>` columns of each reporting group
+    `<attribute>=<value>`. Unlike `subgroup_curves`, the stratified methods are kept, with
+    their rows stratified on `attribute` itself, since those are the ones that set how many
+    labels each group of `attribute` receives. Their rows stratified on other attributes are
+    left out, so every method appears once.
+    """
+    frames = []
+    for run in suite.tier_runs():
+        header = pd.read_csv(run.curves_path, nrows=0).columns
+        group_columns = [
+            column
+            for column in header
+            for prefix in ("n_labels_", "pool_n_")
+            if column.startswith(f"{prefix}{attribute}=")
+        ]
+        curves = run.read_curves(
+            [
+                "n_labels",
+                "method",
+                "protected_attribute",
+                "risk_objective",
+                "repetition",
+                "pool_size",
+                *group_columns,
+            ]
+        )
+        curves = curves[
+            (curves["risk_objective"] == RISK_OBJECTIVE)
+            & curves["protected_attribute"].isin((SHARED_GROUP, attribute))
+        ]
+        frames.append(
+            curves.drop(columns=["protected_attribute", "risk_objective"]).assign(
+                disease=run.setting.disease, surrogate_tier=run.setting.surrogate_tier
+            )
+        )
+    if not frames:
+        raise SuiteError(f"No benchmark run with a surrogate tier in {suite.directory}.")
+    return pd.concat(frames, ignore_index=True)

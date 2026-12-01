@@ -614,3 +614,64 @@ def subgroup_ratio_summary(
     family = summary["group"] != OVERALL_GROUP
     summary.loc[family, "p_holm"] = holm_adjust(summary.loc[family, "p"].to_numpy())
     return summary
+
+
+# The label allocation of Appendix C.3: how many labels each method spends inside each group
+# of `ALLOCATION_ATTRIBUTE` once `ALLOCATION_N_LABELS` labels are spent. It answers whether the
+# active methods starve small groups. One tier keeps the table small, and the expensive tier is
+# the one whose Kossen gain carries over to the subgroups (decided on 1 December 2026).
+ALLOCATION_ATTRIBUTE = "race"
+ALLOCATION_N_LABELS = 100
+ALLOCATION_TIER = "expensive"
+# Methods in table order: uniform first, as the allocation the others are read against.
+ALLOCATION_METHODS = (BASELINE, *SURROGATE_FREE_METHODS, *SURROGATE_METHODS)
+
+
+def label_allocation(
+    curves: pd.DataFrame,
+    attribute: str = ALLOCATION_ATTRIBUTE,
+    n_labels: int = ALLOCATION_N_LABELS,
+    surrogate_tier: str = ALLOCATION_TIER,
+) -> pd.DataFrame:
+    """Mean number of labels per reporting group of `attribute` once `n_labels` are spent.
+
+    `curves` comes from `suite.label_allocation_curves`, with `n_labels_<group>` and
+    `pool_n_<group>` columns per reporting group `<attribute>=<value>`. Only the rows of
+    `surrogate_tier` at `n_labels` labels are used, and the counts are averaged over the
+    repetitions. Returns one row per disease, method and group with the columns `disease`,
+    `surrogate_tier`, `method`, `group`, `n_labels`, `mean_labels` and `pool_n` (mean group
+    size in a pool). Methods follow `ALLOCATION_METHODS` and groups the descending pool size.
+    Fails when no row of `surrogate_tier` has `n_labels` labels.
+    """
+    prefix = f"n_labels_{attribute}="
+    groups = [
+        column.removeprefix("n_labels_") for column in curves.columns if column.startswith(prefix)
+    ]
+    at_budget = curves[
+        (curves["surrogate_tier"] == surrogate_tier) & (curves["n_labels"] == n_labels)
+    ]
+    if at_budget.empty:
+        raise ValueError(
+            f"No {surrogate_tier} tier rows at {n_labels} labels for the label allocation."
+        )
+    rows = []
+    for disease, in_disease in at_budget.groupby("disease"):
+        pool_n = {group: in_disease[f"pool_n_{group}"].mean() for group in groups}
+        by_size = sorted(groups, key=lambda group: pool_n[group], reverse=True)
+        for method in ALLOCATION_METHODS:
+            in_method = in_disease[in_disease["method"] == method]
+            if in_method.empty:
+                continue
+            for group in by_size:
+                rows.append(
+                    {
+                        "disease": disease,
+                        "surrogate_tier": surrogate_tier,
+                        "method": method,
+                        "group": group,
+                        "n_labels": n_labels,
+                        "mean_labels": float(in_method[f"n_labels_{group}"].mean()),
+                        "pool_n": float(pool_n[group]),
+                    }
+                )
+    return pd.DataFrame(rows)

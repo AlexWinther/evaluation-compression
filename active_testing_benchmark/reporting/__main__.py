@@ -19,6 +19,7 @@ from active_testing_benchmark.reporting.suite import (
     ExperimentSuite,
     SuiteError,
     estimation_errors,
+    label_allocation_curves,
     load_suite,
     subgroup_curves,
     surrogate_diagnostics,
@@ -90,12 +91,14 @@ def write_outputs(
     )
     band_figure = figures.band_ratio_interval_plot(band_summary)
     written += figures.save_figure(band_figure, suite.analysis_dir, "band_ratio_intervals")
+    diagnostics = surrogate_diagnostics(suite)
     quality = statistics.surrogate_quality_summary(
         surrogate_quality_errors(suite), n_boot=n_boot, seed=seed
-    ).merge(surrogate_diagnostics(suite), on=statistics.RUN_KEYS, how="left")
+    ).merge(diagnostics, on=statistics.RUN_KEYS, how="left")
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
     written += write_subgroup_outputs(suite, n_boot, seed)
+    written += write_appendix_tables(suite, diagnostics)
     written += loss_distribution.write_loss_distribution(suite)
     written += inspection_panel.write_inspection_panel(suite)
     written.append(outputs.write_provenance(suite.analysis_dir, provenance))
@@ -104,6 +107,30 @@ def write_outputs(
     if report_dir is not None:
         copied = outputs.copy_to_report_dir(written, report_dir)
         print(f"Copied {len(copied)} outputs to {report_dir}")
+    return written
+
+
+def write_appendix_tables(suite: ExperimentSuite, diagnostics: pd.DataFrame) -> list[Path]:
+    """Write the label allocation table (Appendix C.3) and the diagnostics table (C.4).
+
+    `diagnostics` is `suite.surrogate_diagnostics(suite)`, with the variance gains as recorded.
+    """
+    allocation = statistics.label_allocation(
+        label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
+    )
+    written = tables.write_table(
+        suite.analysis_dir,
+        "allocation_table",
+        tables.allocation_table_latex(allocation),
+        allocation,
+    )
+    diagnostics_frame = tables.diagnostics_table_csv(diagnostics)
+    written += tables.write_table(
+        suite.analysis_dir,
+        "diagnostics_table",
+        tables.diagnostics_table_latex(diagnostics_frame),
+        diagnostics_frame,
+    )
     return written
 
 

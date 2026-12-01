@@ -6,12 +6,16 @@ import pandas as pd
 
 from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
 from active_testing_benchmark.reporting.statistics import (
+    ALLOCATION_METHODS,
     ALPHA,
+    BASELINE,
     NO_SURROGATE_TIER,
     SURROGATE_FREE_METHODS,
     SURROGATE_METHODS,
     significance_direction,
+    with_predicted_variance_ratios,
 )
+from active_testing_benchmark.reporting.suite import SURROGATE_TIERS
 
 TABLE_METHODS = SURROGATE_FREE_METHODS + SURROGATE_METHODS
 
@@ -132,6 +136,132 @@ def band_ratio_table_latex(band_summary: pd.DataFrame, alpha: float = ALPHA) -> 
             name = METHOD_LABELS[method] if band == bands[0] else ""
             budget = band.replace("%", r"\%").replace("-", "--")
             lines.append(f"{name} & {budget} & " + " & ".join(entries) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines) + "\n"
+
+
+# Method names of the allocation table, which also shows uniform sampling.
+ALLOCATION_METHOD_LABELS = {BASELINE: "Uniform", **METHOD_LABELS}
+
+
+def _group_value(group: str) -> str:
+    """'White' for the reporting group 'race=white'."""
+    return group.split("=", 1)[1].capitalize()
+
+
+def allocation_table_latex(allocation: pd.DataFrame) -> str:
+    """Mean labels per method (rows) and per disease and reporting group (columns).
+
+    `allocation` is the output of `statistics.label_allocation`. Each disease spans the
+    columns of its groups, in the order of `allocation` (by pool size), and every count is
+    shown with one decimal, since it is a mean over the repetitions.
+    """
+    diseases = [disease for disease in DISEASE_LABELS if disease in set(allocation["disease"])]
+    groups = {
+        disease: list(allocation.loc[allocation["disease"] == disease, "group"].unique())
+        for disease in diseases
+    }
+    cells = allocation.set_index(["method", "disease", "group"])["mean_labels"]
+    spans, rules, column = [], [], 2
+    for disease in diseases:
+        width = len(groups[disease])
+        spans.append(rf"\multicolumn{{{width}}}{{c}}{{{DISEASE_LABELS[disease]}}}")
+        rules.append(rf"\cmidrule(lr){{{column}-{column + width - 1}}}")
+        column += width
+    group_names = [_group_value(group) for disease in diseases for group in groups[disease]]
+    lines = [
+        rf"\begin{{tabular}}{{l{'c' * len(group_names)}}}",
+        r"\toprule",
+        " & " + " & ".join(spans) + r" \\",
+        " ".join(rules),
+        "Method & " + " & ".join(group_names) + r" \\",
+        r"\midrule",
+    ]
+    present = set(allocation["method"])
+    for method in [method for method in ALLOCATION_METHODS if method in present]:
+        entries = [
+            f"{cells[(method, disease, group)]:.1f}"
+            for disease in diseases
+            for group in groups[disease]
+        ]
+        lines.append(ALLOCATION_METHOD_LABELS[method] + " & " + " & ".join(entries) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines) + "\n"
+
+
+# The surrogate diagnostics of Appendix C.4 in row order, with their row names. They are
+# measured on the tuning split before any evaluation label is spent
+# (`active_testing.diagnostics.surrogate_diagnostics`). Every variance diagnostic is shown as a
+# predicted variance ratio, the inverse of the variance gain the benchmark records.
+DIAGNOSTIC_LABELS = {
+    "kossen_score_spearman": "Kossen score Spearman correlation",
+    "kossen_error_auc": "Kossen score error AUC",
+    "kossen_predicted_variance_ratio": "Kossen predicted variance ratio",
+    "ase_relative_bias": "ASE relative bias",
+    "ppat_proxy_correlation": "PPAT proxy correlation",
+    "target_predicted_variance_ratio": "Classifier as own surrogate predicted variance ratio",
+    "confidence_oracle_predicted_variance_ratio": (
+        "Best confidence-only proposal predicted variance ratio"
+    ),
+    "oracle_predicted_variance_ratio": "Perfect oracle predicted variance ratio",
+}
+
+
+def diagnostics_table_csv(diagnostics: pd.DataFrame) -> pd.DataFrame:
+    """The diagnostics of `DIAGNOSTIC_LABELS` for every real surrogate setting, at full precision.
+
+    `diagnostics` is `suite.surrogate_diagnostics`, with the variance gains as the benchmark
+    records them. They are turned into predicted variance ratios here. Oracle surrogates
+    belong to no surrogate tier and are left out. Returns one row per disease, surrogate tier
+    and diagnostic with the columns `disease`, `surrogate_tier`, `diagnostic` and `value`
+    (missing when a run did not record the diagnostic).
+    """
+    ratios = with_predicted_variance_ratios(diagnostics)
+    tiers = [
+        SURROGATE_TIERS.get((surrogate, proxy))
+        for surrogate, proxy in zip(ratios["surrogate_kind"], ratios["proxy_kind"])
+    ]
+    real = ratios.assign(surrogate_tier=tiers).dropna(subset=["surrogate_tier"])
+    real = real.reindex(columns=["disease", "surrogate_tier", *DIAGNOSTIC_LABELS])
+    long = real.melt(
+        id_vars=["disease", "surrogate_tier"], var_name="diagnostic", value_name="value"
+    )
+    return long[["disease", "surrogate_tier", "diagnostic", "value"]]
+
+
+def _diagnostic_text(diagnostic: str, value: float) -> str:
+    """A diagnostic as a LaTeX cell: a signed percentage for the ASE bias, else a number.
+
+    Values below 0.1 keep two significant figures, so a perfect oracle's small predicted
+    variance ratio is not rounded to zero. A missing value is a dash.
+    """
+    if pd.isna(value):
+        return "--"
+    if diagnostic == "ase_relative_bias":
+        text = f"{value:+.0%}".replace("%", r"\%")
+    elif abs(value) < 0.1 and value != 0:
+        text = f"{value:.2g}"
+    else:
+        text = f"{value:.2f}"
+    return text.replace("-", "$-$")
+
+
+def diagnostics_table_latex(frame: pd.DataFrame) -> str:
+    """Diagnostics (rows) by disease and surrogate tier (columns) as a booktabs tabular.
+
+    `frame` is the output of `diagnostics_table_csv`. The columns are those of the ratio
+    table.
+    """
+    diseases = [disease for disease in DISEASE_LABELS if disease in set(frame["disease"])]
+    values = frame.set_index(["diagnostic", "disease", "surrogate_tier"])["value"]
+    lines = [*_table_header(diseases, ("Diagnostic",)), r"\midrule"]
+    for diagnostic, label in DIAGNOSTIC_LABELS.items():
+        entries = [
+            _diagnostic_text(diagnostic, values.get((diagnostic, disease, tier)))
+            for disease in diseases
+            for tier in TIERS
+        ]
+        lines.append(label + " & " + " & ".join(entries) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines) + "\n"
 
