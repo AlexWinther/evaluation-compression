@@ -27,7 +27,10 @@ from active_testing_benchmark.active_testing.surrogate import (
 )
 from active_testing_benchmark.config import RAW_DATA_DIR
 from active_testing_benchmark.modeling.data import FairVisionData, prepare_data
-from active_testing_benchmark.modeling.models import FrozenImageNetFeatures, create_model
+from active_testing_benchmark.modeling.models import (
+    FrozenImageNetFeatures,
+    create_model,
+)
 from active_testing_benchmark.modeling.registry import log_metrics
 
 
@@ -42,24 +45,29 @@ class TrainingConfig:
 
     validation_fraction: float = 0.2
     random_state: int = 42
+
     # "roc_auc" keeps the epoch with the highest validation AUC (best ranking).
     # "validation_loss" keeps the lowest validation cross-entropy, which also rewards
     # calibration. Active testing estimates the cross-entropy, so an overconfident
     # checkpoint changes the quantity being estimated, not only its ranking quality.
     checkpoint_metric: str = "roc_auc"
+
     # Stop after this many epochs without improvement of `checkpoint_metric`.
     # None trains for all `max_epochs`.
     early_stopping_patience: int | None = None
+
     # "cosine" anneals the learning rate to zero over `max_epochs`. "constant" keeps
     # `initial_lr` throughout, as FairVision trains its CNNs (Luo et al., 2024, Sec. 5,
     # with a step schedule that only decays after epoch 30).
     lr_schedule: str = "cosine"
+
     seed: int = 42
     num_workers: int = 0
 
 
 CHECKPOINT_METRICS = ("roc_auc", "validation_loss")
 LR_SCHEDULES = ("cosine", "constant")
+
 # Values of fields added to TrainingConfig after checkpoints were first saved. A stored
 # configuration without the field was trained with this value.
 HISTORICAL_TRAINING_DEFAULTS = {

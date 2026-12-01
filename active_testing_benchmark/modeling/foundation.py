@@ -1,8 +1,9 @@
 """Retinal foundation models used as candidate PPAT proxies, without fine-tuning.
 
-PPAT uses a proxy that is stronger than the model under test and never fine-tuned on
-the task: zero-shot CLIP for images and TabPFN with the training data as context
-(Ashouritaklimi et al., 2026, Sec. 5). The retinal analogues here are
+PPAT uses a proxy that aims to be stronger than the model under test and never
+fine-tuned on the task: zero-shot CLIP for images and TabPFN with the training
+data as context (Ashouritaklimi et al., 2026, Sec. 5). The retinal analogues
+here are
 
 - FLAIR (Silva-Rodriguez et al., 2025), a vision-language model for fundus images,
   used zero-shot or as a frozen image encoder for a linear probe, and
@@ -10,7 +11,7 @@ the task: zero-shot CLIP for images and TabPFN with the training data as context
   fundus photographs, used as a frozen encoder for a linear probe.
 
 Both were pretrained on colour fundus photographs, while FairVision provides SLO
-fundus images, so their transfer has to be measured (see
+fundus images, so we measure their transferability (see
 `experiments.proxy_experiment`). Neither package nor weights are project
 dependencies. The classes import them lazily and explain what is missing.
 """

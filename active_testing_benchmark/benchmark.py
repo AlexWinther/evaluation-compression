@@ -39,12 +39,15 @@ from active_testing_benchmark.modeling.registry import log_metrics
 # the minimum proposal probability of Kossen et al. (2021, app. B.1). AT and PPAT share
 # it, so their comparison isolates the estimator and the proposal score.
 EXPLORATION = 0.2
+
 # PPAT's conservative fixed coefficient (Ashouritaklimi et al., 2026, Sec. 3.3). It
 # reduces variance relative to LURE when the proxy correlation exceeds about 1/4.
 PPAT_LAMBDA = 0.5
+
 # Resampled pools come from their own random stream, keyed by (seed, repetition, stream),
 # so the pool of a repetition never depends on the method seeds or on other repetitions.
 POOL_STREAM = 1
+
 # Labels acquired per step by every method. Proposals are recomputed between steps, so
 # smaller batches follow the surrogate more closely at a higher computational cost.
 DEFAULT_ACQUISITION_BATCH_SIZE = 25
