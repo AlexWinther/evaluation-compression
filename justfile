@@ -51,24 +51,64 @@ experiment *args: requirements
 [arg("reuse_trained_model", long="reuse-trained-model", value="true")]
 [arg("seed", long)]
 [arg("results_dir", long="results-dir")]
-thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisition_batch_size="5" checkpoint_dir="models/final-dev" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments" *flags: requirements
+thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisition_batch_size="5" checkpoint_dir="models/final-dev" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments" *flags:
+    just _thesis-experiments development "$@"
+
+# Run every thesis AT experiment on the held-out test split (final protocol, asks to confirm once)
+[arg("repetitions", long)]
+[arg("pool_size", long="pool-size")]
+[arg("budget", long)]
+[arg("acquisition_batch_size", long="acquisition-batch-size")]
+[arg("checkpoint_dir", long="checkpoint-dir")]
+[arg("reuse_trained_model", long="reuse-trained-model", value="true")]
+[arg("seed", long)]
+[arg("results_dir", long="results-dir")]
+thesis-experiments-final repetitions="200" pool_size="1000" budget="" acquisition_batch_size="" checkpoint_dir="models/final" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments-final" *flags:
+    just _thesis-experiments final "$@"
+
+# The suite shared by thesis-experiments-dev and thesis-experiments-final. The public recipes
+# pass their arguments through in this order. A nested `just` keeps an empty argument as an
+# empty positional and passes everything after `--` on unchanged as part of `flags`.
+_thesis-experiments protocol repetitions pool_size budget acquisition_batch_size checkpoint_dir reuse_trained_model seed results_dir *flags: requirements
     #!/usr/bin/env bash
     # Stop at the first failing run, so later runs never reuse a stale or missing model.
     set -euo pipefail
 
-    repetitions="$1"
-    pool_size="$2"
-    budget="$3"
-    acquisition_batch_size="$4"
-    checkpoint_dir="$5"
-    reuse_trained_model="$6"
-    seed="$7"
-    results_dir="$8"
-    shift 8
+    protocol="$1"
+    repetitions="$2"
+    pool_size="$3"
+    budget="$4"
+    acquisition_batch_size="$5"
+    checkpoint_dir="$6"
+    reuse_trained_model="$7"
+    seed="$8"
+    results_dir="$9"
+    shift 9
     # Anything after `--` on the command line, passed unchanged to every run. The
     # ${array[@]+...} form used below expands an empty array safely under set -u in
     # bash 3.2.
     extra_flags=("$@")
+
+    case "$protocol" in
+        development) recipe="thesis-experiments-dev" ;;
+        final) recipe="thesis-experiments-final" ;;
+        *) echo "Unknown protocol: $protocol" >&2; exit 2 ;;
+    esac
+
+    # The final protocol evaluates on the held-out FairVision test split. Every final run
+    # asks for confirmation on stdin, so the user confirms once here, before anything is
+    # written, and each run below receives the answer on its stdin.
+    run_stdin=""
+    if [[ "$protocol" == "final" ]]; then
+        echo "==> $recipe runs every thesis AT experiment on the held-out FairVision test split."
+        echo "    Results on the test split must not be used to tune anything afterwards."
+        read -r -p "Type FINAL to confirm: " confirmation || confirmation=""
+        if [[ "$confirmation" != "FINAL" ]]; then
+            echo "==> $recipe cancelled. Nothing was run or written."
+            exit 1
+        fi
+        run_stdin="FINAL"
+    fi
 
     diseases=(dr glaucoma)
     noisy_oracle_levels=(0.01 0.02 0.03 0.05 0.075 0.1 0.15 0.2 0.3 0.5)
@@ -92,23 +132,24 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
         settings+=("model_noisy_oracle model_noisy_oracle $noise")
     done
 
-    # One seed for both diseases. It fixes the development split, the model
-    # under test, the surrogates and the benchmark repetitions, so reporting it
-    # lets others repeat the runs with --seed. Without --seed being specified a
-    # retrain draws a new 32-bit seed here.
+    # One seed for both diseases. It fixes the protocol's data splits and evaluation
+    # pools, the model under test, the surrogates and the benchmark repetitions, so
+    # reporting it lets others repeat the runs with --seed. Without --seed being
+    # specified a retrain draws a new 32-bit seed here.
     if [[ -z "$seed" && "$reuse_trained_model" != "true" ]]; then
         seed="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
     fi
     if [[ -n "$seed" ]]; then
-        echo "==> thesis-experiments-dev seed: $seed"
+        echo "==> $recipe seed: $seed"
     fi
     # Every run of this invocation saves its curves and metadata here, so that one
     # directory holds one experiment suite.
-    echo "==> thesis-experiments-dev results: $results_dir"
+    echo "==> $recipe results: $results_dir"
 
     # Describe the suite before the first run, so that a crashed suite is still described.
     # This refuses a results directory that already holds files. An empty seed (a reused
-    # model without --seed) is recorded as null.
+    # model without --seed) is recorded as null. An empty budget or acquisition batch size
+    # is recorded as empty and means the run derives it from the pool size.
     disease_flags=()
     for disease in "${diseases[@]}"; do
         disease_flags+=(--disease "$disease")
@@ -119,7 +160,7 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
     done
     uv run python -m active_testing_benchmark.experiments.suite_invocation start \
         --results-dir "$results_dir" --seed "$seed" --git-commit "$(git rev-parse HEAD)" \
-        --protocol development \
+        --protocol "$protocol" \
         --argument "repetitions=$repetitions" --argument "pool_size=$pool_size" \
         --argument "budget=$budget" --argument "acquisition_batch_size=$acquisition_batch_size" \
         --argument "checkpoint_dir=$checkpoint_dir" \
@@ -127,13 +168,22 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
         "${disease_flags[@]}" "${setting_flags[@]}" \
         -- ${extra_flags[@]+"${extra_flags[@]}"}
 
-    # Flags shared by every run.
-    common=(
-        --repetitions "$repetitions" --pool-size "$pool_size" --budget "$budget"
-        --checkpoint-dir "$checkpoint_dir" --acquisition-batch-size "$acquisition_batch_size"
-        --output-dir "$results_dir"
-        ${extra_flags[@]+"${extra_flags[@]}"}
-    )
+    # Flags shared by every run. The final protocol takes the budget and the acquisition
+    # batch size as fractions of the pool (half and 1%), derived by the benchmark CLI, so
+    # they are passed only when given.
+    common=()
+    if [[ "$protocol" == "final" ]]; then
+        common+=(--FINAL)
+    fi
+    common+=(--repetitions "$repetitions" --pool-size "$pool_size")
+    if [[ -n "$budget" ]]; then
+        common+=(--budget "$budget")
+    fi
+    common+=(--checkpoint-dir "$checkpoint_dir")
+    if [[ -n "$acquisition_batch_size" ]]; then
+        common+=(--acquisition-batch-size "$acquisition_batch_size")
+    fi
+    common+=(--output-dir "$results_dir" ${extra_flags[@]+"${extra_flags[@]}"})
 
     # Only the first run of a disease, the expensive surrogate and proxy, may train the
     # model under test and the deep ensemble. Unless the model is reused it is retrained.
@@ -155,10 +205,11 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
             if [[ "$surrogate" == "forest" ]]; then
                 surrogate_flags+=(--no-ase-refits)
             fi
+            # A final run reads the confirmation given above from its stdin.
             just experiment --disease "$disease" "${common[@]}" \
                 ${model_flags[@]+"${model_flags[@]}"} \
                 --surrogate "$surrogate" --proxy "$proxy" --oracle-noise "$noise" \
-                ${surrogate_flags[@]+"${surrogate_flags[@]}"}
+                ${surrogate_flags[@]+"${surrogate_flags[@]}"} <<< "$run_stdin"
             # Every later run of the disease reuses the model trained by its first run.
             model_flags=(--reuse-trained-model)
         done
@@ -167,7 +218,7 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
     # Only reached when every run succeeded, as set -e stops at the first failure.
     uv run python -m active_testing_benchmark.experiments.suite_invocation complete \
         --results-dir "$results_dir"
-    echo "==> thesis-experiments-dev completed. Produce the tables and figures with:"
+    echo "==> $recipe completed. Produce the tables and figures with:"
     echo "    just report-results \"$results_dir\""
 
 # Compare ResNet-18 and EfficientNet-B0 using the new training pipeline

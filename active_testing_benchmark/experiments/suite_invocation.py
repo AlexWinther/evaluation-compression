@@ -7,8 +7,12 @@ import sys
 from typing import Any
 
 INVOCATION_FILENAME = "invocation.json"
-RECIPE_NAME = "thesis-experiments-dev"
-PROTOCOLS = ("development", "final")
+# The `just` recipe that runs each protocol's suite, recorded in invocation.json.
+RECIPE_BY_PROTOCOL = {
+    "development": "thesis-experiments-dev",
+    "final": "thesis-experiments-final",
+}
+PROTOCOLS = tuple(RECIPE_BY_PROTOCOL)
 
 
 def _parse_setting(text: str) -> dict[str, Any]:
@@ -67,7 +71,7 @@ def start_suite(
         {"disease": disease, **setting} for disease in diseases for setting in settings
     ]
     invocation = {
-        "recipe": RECIPE_NAME,
+        "recipe": RECIPE_BY_PROTOCOL[protocol],
         "seed": seed,
         "arguments": arguments,
         "extra_flags": extra_flags,

@@ -271,6 +271,20 @@ just thesis-experiments-dev --repetitions 2 --checkpoint-dir models/smoke-test -
 
 Named recipe options need a recent version of `just` (tested with 1.59).
 
+The final protocol has its own recipe with the same options:
+
+```bash
+just thesis-experiments-final
+```
+
+It runs the same 40 settings with `--FINAL` on the held-out FairVision test
+split, with 200 repetitions, resampled pools of 1,000, checkpoints in
+`models/final` and results in `reports/active-testing/thesis-experiments-final`.
+The budget (half the pool) and the acquisition batch size (1% of the pool) are
+derived from the pool size unless `--budget` or `--acquisition-batch-size` is
+given. The recipe asks once for `FINAL` before it writes anything and passes
+that confirmation to every run.
+
 #### Methods and subgroup reporting
 
 AT benchmarking runs uniform, balanced/proportional stratified, Kossen,
