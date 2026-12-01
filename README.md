@@ -509,7 +509,7 @@ method beats uniform sampling.
 | `band_ratio_table.tex`, `band_ratio_table.csv` | The ratio table within each budget band |
 | `band_ratio_intervals` | The ratio intervals per disease and budget band |
 | `surrogate_quality`, `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, against its surrogate diagnostics (variance gains shown as predicted variance ratios) |
-| `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat`, with Holm-significant ratios printed |
+| `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat`, with Holm-significant ratios printed and each group's expected `N` and `pos.` per pool on the left (needs the FairVision metadata) |
 | `subgroup_ratio_summary_<method>.csv` | The same subgroup comparisons at full precision, with p-values Holm-adjusted over every group and across-group row of the method |
 | `allocation_table.tex`, `allocation_table.csv` | Mean labels per race group at 100 labels, one row per method, for the expensive surrogate tier (stratified methods stratified on race) |
 | `diagnostics_table.tex`, `diagnostics_table.csv` | Surrogate diagnostics on the tuning split for the four real settings, every variance gain shown as a predicted variance ratio |
@@ -525,6 +525,24 @@ that directory is missing:
 ```bash
 just report-results reports/active-testing/thesis-experiments --report-dir
 ```
+
+Reporting also reads the FairVision metadata CSV of each disease,
+`data/raw/fairvision/<disease>/metadata.csv`. Left of each subgroup panel, `N`
+and `pos.` are the expected numbers of images and of positives of each group in
+one evaluation pool. They are computed from the metadata of the runs'
+evaluation source (the validation split under `AT_dev`, the test split under
+`AT_final`) and their pool size, with the class allocation of the
+class-stratified pools, so they are exact expectations rather than means over
+the repetitions. Reporting fails before writing anything when a disease's
+metadata is missing. The metadata alone needs no image download:
+
+```bash
+just fairvision-metadata dr
+just fairvision-metadata glaucoma
+```
+
+`--fairvision-root` reads the metadata from another directory holding
+`<disease>/metadata.csv`.
 
 `--n-boot` and `--seed` set the bootstrap resamples and seed. They exist for
 fast smoke runs, and reported results use the defaults.

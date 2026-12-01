@@ -8,7 +8,9 @@ from pathlib import Path
 import matplotlib as mpl
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
+from matplotlib.textpath import TextPath
 from matplotlib.ticker import PercentFormatter
 import numpy as np
 import pandas as pd
@@ -677,24 +679,132 @@ def _group_label(group: str) -> str:
     return f"{ATTRIBUTE_LABELS.get(attribute, attribute)}: {value}"
 
 
+# Count columns of the subgroup interval plot, left to right: the field of
+# `pool_counts.expected_pool_counts` and its header.
+COUNT_COLUMNS = (("n", "N"), ("pos", "pos."))
+# Font sizes of the counts and of their headers in the subgroup interval plot.
+COUNT_FONTSIZE = 7.5
+COUNT_HEADER_FONTSIZE = 7
+# Space in points between the axis and the `pos.` column, between the two columns, and
+# between the `N` column and the group names.
+COUNT_COLUMN_GAP = 6.0
+# Smallest space in points between two ratio tick labels before one of them is dropped.
+TICK_LABEL_GAP = 3.0
+
+
+def text_width(text: str, font: FontProperties) -> float:
+    """Width of `text` set in `font`, in points, without drawing a figure."""
+    return TextPath((0, 0), text, prop=font).get_extents().width
+
+
+def _count_column_offsets(counts: pd.DataFrame) -> tuple[list[float], float]:
+    """Distance in points from the axis to the right edge of each column of `COUNT_COLUMNS`.
+
+    Each column is as wide as its widest rounded count or header over every disease, so
+    the columns line up between panels and three-digit counts never touch a neighbour.
+    Also returns the distance from the axis to the right edge of the group names, which
+    leaves `COUNT_COLUMN_GAP` between the names and the first column.
+    """
+    widths = {
+        field: max(
+            text_width(header, FontProperties(size=COUNT_HEADER_FONTSIZE, weight="bold")),
+            *(
+                text_width(f"{value:.0f}", FontProperties(size=COUNT_FONTSIZE))
+                for value in counts[field]
+            ),
+        )
+        for field, header in COUNT_COLUMNS
+    }
+    offsets = []
+    offset = COUNT_COLUMN_GAP
+    for field, _ in reversed(COUNT_COLUMNS):
+        offsets.insert(0, offset)
+        offset += widths[field] + COUNT_COLUMN_GAP
+    return offsets, offset
+
+
+def _draw_count_columns(
+    ax: Axes, counts: pd.DataFrame, row_of: dict[str, int], offsets: list[float]
+) -> None:
+    """Write the rounded counts of each shown group in columns just left of `ax`.
+
+    `counts` holds the groups of one disease, indexed by group. Positions are in points from
+    the axis, so they do not depend on the panel width, and the texts belong to the axes,
+    so `tight_layout` leaves room for them between the panels.
+    """
+    header_y = max(row_of.values()) + 0.75
+    for (field, header), offset in zip(COUNT_COLUMNS, offsets):
+        place = {
+            "xycoords": ("axes fraction", "data"), "xytext": (-offset, 0),
+            "textcoords": "offset points", "ha": "right", "va": "center", "color": NEUTRAL_COLOR,
+        }  # fmt: skip
+        ax.annotate(
+            header, (0, header_y), fontsize=COUNT_HEADER_FONTSIZE, fontweight="bold", **place
+        )
+        for group, value in counts[field].items():
+            if group in row_of:
+                ax.annotate(f"{value:.0f}", (0, row_of[group]), fontsize=COUNT_FONTSIZE, **place)
+
+
+def thin_ratio_ticks(ax: Axes) -> None:
+    """Drop ratio tick labels of `ax.xaxis` that would come closer than `TICK_LABEL_GAP`.
+
+    Working outwards from the tick nearest to 1, a tick is kept only when its label clears
+    the last kept one. Call it once the layout is final, since it uses the panel width.
+    """
+    ticks = list(ax.get_xticks())
+    if len(ticks) < 2:
+        return
+    lower, upper = ax.get_xlim()
+    figure = ax.get_figure()
+    panel_width = ax.get_position().width * figure.get_figwidth() * 72
+
+    def position(tick: float) -> float:
+        return np.log(tick / lower) / np.log(upper / lower) * panel_width
+
+    font = ax.get_xticklabels()[0].get_fontproperties()
+    half_width = {tick: text_width(f"{tick:g}", font) / 2 for tick in ticks}
+    anchor = min(ticks, key=lambda tick: abs(np.log(tick)))
+    kept = [anchor]
+    for side in ([t for t in ticks if t > anchor], [t for t in reversed(ticks) if t < anchor]):
+        last = anchor
+        for tick in side:
+            if abs(position(tick) - position(last)) >= (
+                half_width[tick] + half_width[last] + TICK_LABEL_GAP
+            ):
+                kept.append(tick)
+                last = tick
+    kept.sort()
+    ax.xaxis.set_ticks(kept, [f"{tick:g}" for tick in kept])
+
+
 def subgroup_ratio_interval_plot(
-    summary: pd.DataFrame, alpha: float = ALPHA, figsize: tuple[float, float] | None = None
+    summary: pd.DataFrame,
+    counts: pd.DataFrame,
+    alpha: float = ALPHA,
+    figsize: tuple[float, float] | None = None,
 ) -> Figure:
     """Subgroup MSE ratios with their 95% intervals, one row per group and a panel per disease.
 
-    `summary` is the output of `statistics.subgroup_ratio_summary` for one method. The
-    overall risk and the geometric mean over the shown groups come first, then the reporting
-    groups by attribute and by size. The numbers on the right of each panel are the mean
-    group sizes in a pool. Hollow circles are the cheap surrogate tier and filled circles the
-    expensive one, as in the ratio interval plot. Intervals are unadjusted, and the ratio is
-    printed next to an interval when its Holm-adjusted p-value is below `alpha`, as in the
-    ratio interval plot. The overall risk has no Holm-adjusted p-value in the subgroup
-    summary, so it is never marked here.
+    `summary` is the output of `statistics.subgroup_ratio_summary` for one method, and
+    `counts` the expected pool counts of `pool_counts.suite_pool_counts` (columns `disease`,
+    `group`, `n` and `pos`). The overall risk and the geometric mean over the shown groups
+    come first, then the reporting groups by attribute and by expected size. Left of each
+    panel, `N` and `pos.` are the expected numbers of images and of positives of each group
+    in one evaluation pool, rounded. The group names appear once, left of the first panel.
+    Hollow circles are the cheap surrogate tier and filled circles the expensive one, as in
+    the ratio interval plot. Intervals are unadjusted, and the ratio is printed next to an
+    interval when its Holm-adjusted p-value is below `alpha`, as in the ratio interval plot.
+    The overall risk has no Holm-adjusted p-value in the subgroup summary, so it is never
+    marked here.
     """
-    groups = summary[summary["attribute"] != ""].sort_values("pool_n", ascending=False)
+    expected_size = counts.groupby("group")["n"].max()
+    groups = summary.loc[summary["attribute"] != "", ["attribute", "group"]].drop_duplicates()
+    groups = groups.assign(size=groups["group"].map(expected_size).fillna(0))
+    groups = groups.sort_values("size", ascending=False, kind="stable")
     attribute_order = {attribute: i for i, attribute in enumerate(ATTRIBUTE_LABELS)}
     groups = groups.sort_values("attribute", key=lambda a: a.map(attribute_order), kind="stable")
-    order = [OVERALL_GROUP, ALL_GROUPS, *groups["group"].drop_duplicates()]
+    order = [OVERALL_GROUP, ALL_GROUPS, *groups["group"]]
     row_of = {group: len(order) - 1 - i for i, group in enumerate(order)}  # first row on top
     diseases = present_diseases(summary)
     figsize = figsize or (FULL_WIDTH, 1.0 + 0.3 * len(order))
@@ -704,6 +814,7 @@ def subgroup_ratio_interval_plot(
         axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
         # Room on both sides for the ratio printed next to a Holm-significant interval.
         x_min, x_max = summary["lo"].min() / 1.25, summary["hi"].max() * 1.25
+        offsets, names_offset = _count_column_offsets(counts)
         for ax, disease in zip(axes, diseases):
             color = DISEASE_COLORS[disease]
             in_disease = summary[summary["disease"] == disease]
@@ -713,7 +824,7 @@ def subgroup_ratio_interval_plot(
             for _, row in in_disease.iterrows():
                 y = row_of[row["group"]] + TIER_STYLES[row["surrogate_tier"]].offset
                 size = {"ms": 5, "lw": 1.1, "capsize": 2}
-                draw_interval(ax, row, y, color, size, alpha, fontsize=7.5)
+                draw_interval(ax, row, y, color, size, alpha, fontsize=COUNT_FONTSIZE)
             ax.set_xscale("log")
             ax.set_xlim(x_min, x_max)
             set_ratio_ticks(ax.xaxis, x_min, x_max)
@@ -723,23 +834,17 @@ def subgroup_ratio_interval_plot(
             ax.set_xlabel("MSE relative to uniform sampling\n(geometric mean over budgets)")
             ax.tick_params(length=2)
             sns.despine(ax=ax)
-            # Mean group size in a pool, on the right edge of the panel.
-            sizes = in_disease.dropna(subset=["pool_n"]).drop_duplicates("group")
-            sizes = sizes[sizes["group"] != OVERALL_GROUP]
-            size_axis = ax.twinx()
-            size_axis.set_ylim(ax.get_ylim())
-            size_axis.set_yticks(
-                [row_of[g] for g in sizes["group"]], [f"{n:.0f}" for n in sizes["pool_n"]]
-            )
-            size_axis.tick_params(length=0, labelsize=7.5, colors=NEUTRAL_COLOR)
-            sns.despine(ax=size_axis, left=True)
-            ax.text(
-                1.02, 1.0, "size", transform=ax.transAxes, fontsize=7.5, color=NEUTRAL_COLOR,
-                va="bottom",
-            )  # fmt: skip
+            in_counts = counts[counts["disease"] == disease].set_index("group")
+            _draw_count_columns(ax, in_counts, row_of, offsets)
+        # The names sit left of the first panel's count columns and are hidden elsewhere.
+        axes[0].tick_params(axis="y", pad=names_offset)
+        for ax in axes[1:]:
+            ax.tick_params(axis="y", labelleft=False)
         handles = tier_legend_handles(("cheap", "expensive"), ms=5)
         figure.legend(
             handles=handles, loc="lower center", ncol=2, frameon=False, bbox_to_anchor=(0.5, 0.98)
         )
         figure.tight_layout()
+        for ax in axes:
+            thin_ratio_ticks(ax)
     return figure

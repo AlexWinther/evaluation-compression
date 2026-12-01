@@ -2,6 +2,7 @@ import json
 import shutil
 import warnings
 
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.lines import AxLine
 import numpy as np
 import pandas as pd
@@ -13,6 +14,7 @@ from active_testing_benchmark.reporting import (
     figures,
     inspection_panel,
     loss_distribution,
+    pool_counts,
     rank_tests,
     statistics,
     tables,
@@ -40,6 +42,49 @@ SUITE_SETTINGS = (
 )
 
 
+# Labels of the synthetic FairVision metadata, negative first.
+METADATA_LABELS = {
+    "dr": ("non-vision threatening dr", "vision threatening dr"),
+    "glaucoma": ("no", "yes"),
+}
+
+
+def fairvision_root(suite_dir):
+    """Where the synthetic FairVision metadata of a suite lives, next to the suite directory."""
+    return suite_dir.parent / "fairvision"
+
+
+def write_fairvision_metadata(root, disease):
+    """Save a synthetic metadata CSV of `disease` under `root`, as `just fairvision-metadata` does.
+
+    The validation split, the evaluation source of `AT_dev`, has 100 positives and 300
+    negatives. The test split has only positives, so reading the wrong split shows.
+    """
+    negative, positive = METADATA_LABELS[disease]
+    labels = [("validation", positive)] * 100 + [("validation", negative)] * 300
+    labels += [("test", positive)] * 400
+    metadata = pd.DataFrame(
+        [
+            {
+                "filename": f"data_{i:05d}.npz",
+                "use": use,
+                disease: label,
+                "gender": ("female", "male")[i % 2],
+                "race": ("white", "black", "asian")[i % 3],
+            }
+            for i, (use, label) in enumerate(labels)
+        ]
+    )
+    path = root / disease / "metadata.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    metadata.to_csv(path, index=False)
+
+
+def report_cli(suite_dir, *arguments):
+    """Run the reporting entry point on `suite_dir` with its synthetic FairVision metadata."""
+    main([str(suite_dir), "--fairvision-root", str(fairvision_root(suite_dir)), *arguments])
+
+
 def race_labels(attribute, n_labels):
     """Labels of Black patients in the synthetic suite, by the attribute of the row.
 
@@ -51,6 +96,8 @@ def race_labels(attribute, n_labels):
 
 def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_noise, **design):
     """Save a tiny benchmark run (curves CSV and metadata JSON) as `at_benchmarking` does.
+
+    The FairVision metadata of the disease is written next to the suite directory as well.
 
     Four repetitions at budgets 50 and 100 of a pool of 200. Uniform and the stratified methods
     draw their errors from the disease seed alone, so they agree between the surrogate tiers as
@@ -67,6 +114,7 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
         "pool_size": 200,
         "budget": 100,
         "pool_sampling": "class_stratified",
+        "experiment": "AT_dev",
         **design,
     }
     tier_rng = np.random.default_rng([configuration["seed"], len(surrogate_kind)])
@@ -111,6 +159,7 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
     }
     metadata = {"configuration": configuration, "surrogate_diagnostics": diagnostics}
     (directory / f"{stem}.json").write_text(json.dumps(metadata))
+    write_fairvision_metadata(fairvision_root(directory), disease)
     return directory / stem
 
 
@@ -127,7 +176,7 @@ def suite_dir(tmp_path):
 
 def run_report(suite_dir):
     with pytest.warns(LegacySuiteWarning):
-        main([str(suite_dir), "--n-boot", "50", "--seed", "1"])
+        report_cli(suite_dir, "--n-boot", "50", "--seed", "1")
 
 
 def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
@@ -529,6 +578,45 @@ def test_subgroup_ratio_summary_holm_adjusts_over_every_group_and_across_group_r
     assert overall["p_holm"].isna().all()
 
 
+def synthetic_dr_metadata():
+    """A FairVision-style DR metadata table: ten validation images and two others.
+
+    The validation split has three positives (two women, one man, all white) and seven
+    negatives (three women, four men, one white and six Black patients). The training and
+    test rows are outside the evaluation source and must not count.
+    """
+    positive, negative = "vision threatening dr", "non-vision threatening dr"
+    rows = [
+        *[("validation", positive, "female", "white")] * 2,
+        ("validation", positive, "male", "white"),
+        ("validation", negative, "female", "white"),
+        *[("validation", negative, "female", "black")] * 2,
+        *[("validation", negative, "male", "black")] * 4,
+        ("training", positive, "female", "asian"),
+        ("test", positive, "male", "asian"),
+    ]
+    return pd.DataFrame(rows, columns=["use", "dr", "gender", "race"])
+
+
+def test_expected_pool_counts_follow_the_class_allocation_of_the_pool_with_ties_to_negatives():
+    counts = pool_counts.expected_pool_counts(
+        synthetic_dr_metadata(), "dr", "validation", pool_size=5
+    ).set_index("group")
+
+    # Five places for 3 positives and 7 negatives give quotas of 1.5 and 3.5. The tied
+    # remainder goes to the negatives, so a pool holds 1 of 3 positives and 4 of 7 negatives.
+    expected = {
+        statistics.OVERALL_GROUP: (5, 1),
+        "gender=female": (2 / 3 + 3 * 4 / 7, 2 / 3),
+        "gender=male": (1 / 3 + 4 * 4 / 7, 1 / 3),
+        "race=white": (1 + 4 / 7, 1),
+        "race=black": (6 * 4 / 7, 0),
+    }
+    assert set(counts.index) == set(expected)
+    for group, (n, pos) in expected.items():
+        assert (counts.loc[group, "n"], counts.loc[group, "pos"]) == pytest.approx((n, pos))
+
+
 def subgroup_summary_row(group, geo_mean_ratio, p, p_holm):
     """One row of a hand-made subgroup summary of DR in the cheap tier."""
     return {
@@ -557,11 +645,104 @@ def test_subgroup_ratio_interval_plot_marks_the_intervals_that_are_significant_a
         ]
     )
 
-    figure = figures.subgroup_ratio_interval_plot(summary)
+    counts = subgroup_counts("dr", {statistics.OVERALL_GROUP: (500, 41)})
+
+    figure = figures.subgroup_ratio_interval_plot(summary, counts)
 
     texts = {text.get_text() for ax in figure.axes for text in ax.texts}
     assert {"0.62", "1.37"} <= texts
     assert not {"0.71", "0.73"} & texts
+
+
+def subgroup_counts(disease, counts_by_group):
+    """Expected pool counts in the format of `pool_counts.suite_pool_counts`."""
+    return pd.DataFrame(
+        [
+            {"disease": disease, "group": group, "n": n, "pos": pos}
+            for group, (n, pos) in counts_by_group.items()
+        ]
+    )
+
+
+# Expected counts per 500-image pool of the development suite (ticket 09 of the thesis draft).
+DEVELOPMENT_POOL_COUNTS = {
+    "dr": {
+        statistics.OVERALL_GROUP: (500, 41),
+        "gender=female": (280.03, 21.2),
+        "gender=male": (219.97, 19.8),
+        "race=white": (381.2, 29.6),
+        "race=black": (78.9, 9.9),
+        "race=asian": (39.9, 1.0),
+    },
+    "glaucoma": {
+        statistics.OVERALL_GROUP: (500, 244),
+        "gender=female": (298.4, 137.7),
+        "gender=male": (201.6, 106.3),
+        "race=white": (388.6, 174.2),
+        "race=black": (74.6, 51.9),
+        "race=asian": (36.8, 17.0),
+    },
+}
+
+
+def rendered_extents(figure, artists):
+    """Window extents of the visible `artists` of a drawn figure, in display pixels."""
+    renderer = figure.canvas.get_renderer()
+    return [
+        artist.get_window_extent(renderer)
+        for artist in artists
+        if artist.get_visible() and artist.get_text()
+    ]
+
+
+def test_subgroup_ratio_interval_plot_shows_counts_left_of_each_panel_and_names_groups_once():
+    groups = [*DEVELOPMENT_POOL_COUNTS["dr"], statistics.ALL_GROUPS]
+    # Ratios from 0.4 to 1.6, so the axis carries the close ticks 1.25 and 1.5.
+    ratios = np.linspace(0.45, 1.45, len(groups))
+    summary = pd.DataFrame(
+        [
+            subgroup_summary_row(group, ratio, p=0.5, p_holm=0.5)
+            | {"disease": disease, "surrogate_tier": tier}
+            for disease in DEVELOPMENT_POOL_COUNTS
+            for tier in ("cheap", "expensive")
+            for group, ratio in zip(groups, ratios)
+        ]
+    )
+    counts = pd.concat(
+        [
+            subgroup_counts(disease, by_group)
+            for disease, by_group in DEVELOPMENT_POOL_COUNTS.items()
+        ]
+    )
+
+    figure = figures.subgroup_ratio_interval_plot(summary, counts)
+    FigureCanvasAgg(figure).draw()
+
+    dr_ax, glaucoma_ax = figure.axes
+    # Every group but the across-group mean has a rounded N and pos., under two headers.
+    dr_texts = [text.get_text() for text in dr_ax.texts]
+    assert sorted(dr_texts) == sorted(
+        ["N", "pos.", "500", "41", "280", "21", "220", "20", "381", "30", "79", "10", "40", "1"]
+    )
+    glaucoma_texts = {text.get_text() for text in glaucoma_ax.texts}
+    assert {"244", "138", "106", "174", "52", "17"} <= glaucoma_texts
+    # Group names only on the left of the first panel.
+    names = [label.get_text() for label in dr_ax.get_yticklabels() if label.get_visible()]
+    assert set(names) == {figures._group_label(group) for group in groups}
+    assert not rendered_extents(figure, glaucoma_ax.get_yticklabels())
+    # The names, the DR counts, the DR panel and the glaucoma counts follow from left to right.
+    name_right = max(box.x1 for box in rendered_extents(figure, dr_ax.get_yticklabels()))
+    assert name_right < min(box.x0 for box in rendered_extents(figure, dr_ax.texts))
+    assert max(box.x1 for box in rendered_extents(figure, dr_ax.texts)) < dr_ax.bbox.x0
+    glaucoma_counts = rendered_extents(figure, glaucoma_ax.texts)
+    assert dr_ax.bbox.x1 < min(box.x0 for box in glaucoma_counts)
+    assert max(box.x1 for box in glaucoma_counts) < glaucoma_ax.bbox.x0
+    # No two ratio tick labels touch, and 1 is always labelled.
+    for ax in (dr_ax, glaucoma_ax):
+        labels = [label for label in ax.get_xticklabels() if label.get_visible()]
+        assert "1" in {label.get_text() for label in labels}
+        boxes = sorted(rendered_extents(figure, labels), key=lambda box: box.x0)
+        assert all(left.x1 < right.x0 for left, right in zip(boxes, boxes[1:]))
 
 
 # Labels per race group (White, Black, Asian) at 100 labels in the expensive tier, for the
@@ -901,7 +1082,7 @@ def test_report_fails_on_a_duplicate_setting_and_names_it(suite_dir):
     write_benchmark_run(suite_dir, "glaucoma", "forest", "imagenet_probe", 0.0)
 
     with pytest.raises(SystemExit, match="Duplicate setting disease=glaucoma surrogate_kind=forest"):
-        main([str(suite_dir), "--n-boot", "50"])
+        report_cli(suite_dir, "--n-boot", "50")
     assert not (suite_dir / "analysis").exists()
 
 
@@ -909,7 +1090,7 @@ def test_report_fails_on_a_design_mismatch_within_a_disease_and_names_the_run(su
     run = write_benchmark_run(suite_dir, "dr", "noisy_oracle", "noisy_oracle", 0.2, budget=8)
 
     with pytest.raises(SystemExit, match=f"{run.name}.json.*budget=8 vs 100"):
-        main([str(suite_dir), "--n-boot", "50"])
+        report_cli(suite_dir, "--n-boot", "50")
 
 
 def test_legacy_suite_with_a_seed_per_disease_succeeds_with_a_warning_listing_skipped_checks(
@@ -918,7 +1099,7 @@ def test_legacy_suite_with_a_seed_per_disease_succeeds_with_a_warning_listing_sk
     with pytest.warns(
         LegacySuiteWarning, match="skipped:.*completed.*expected setting.*seed"
     ) as record:
-        main([str(suite_dir), "--n-boot", "50"])
+        report_cli(suite_dir, "--n-boot", "50")
     assert (suite_dir / "analysis" / "ratio_table.csv").exists()
     # User-facing prose uses no semicolons, so the skipped checks are separated otherwise.
     legacy_messages = [str(w.message) for w in record if w.category is LegacySuiteWarning]
@@ -942,7 +1123,7 @@ def test_report_dir_receives_every_latex_table_and_pdf_figure_and_nothing_else(
     report_dir.mkdir(parents=True)
 
     with pytest.warns(LegacySuiteWarning):
-        main([str(suite_dir), "--n-boot", "50", "--report-dir", str(report_dir)])
+        report_cli(suite_dir, "--n-boot", "50", "--report-dir", str(report_dir))
 
     # Every LaTeX table goes to tables/ and every PDF figure to results/, whatever its name.
     analysis = suite_dir / "analysis"
@@ -968,8 +1149,33 @@ def test_missing_report_dir_fails_before_writing_and_says_the_submodule_is_missi
     missing = tmp_path / "report" / "figures"
 
     with pytest.raises(SystemExit, match="report submodule is not checked out"):
-        main([str(suite_dir), "--n-boot", "50", "--report-dir", str(missing)])
+        report_cli(suite_dir, "--n-boot", "50", "--report-dir", str(missing))
     assert not (suite_dir / "analysis").exists()
+
+
+def test_missing_fairvision_metadata_fails_before_writing_and_says_how_to_download_it(suite_dir):
+    (fairvision_root(suite_dir) / "glaucoma" / "metadata.csv").unlink()
+
+    with pytest.raises(SystemExit, match="just fairvision-metadata glaucoma"):
+        with pytest.warns(LegacySuiteWarning):
+            report_cli(suite_dir, "--n-boot", "50")
+    assert not (suite_dir / "analysis").exists()
+
+
+def test_suite_pool_counts_use_the_evaluation_split_and_pool_size_of_each_disease(suite_dir):
+    with pytest.warns(LegacySuiteWarning):
+        suite = load_suite(suite_dir)
+
+    counts = pool_counts.suite_pool_counts(suite, fairvision_root(suite_dir))
+
+    overall = counts[counts["group"] == statistics.OVERALL_GROUP].set_index("disease")
+    # A pool of 200 from the 100 positives and 300 negatives of the validation split holds 50
+    # positives. The test split, which has only positives, is not read.
+    assert overall[["n", "pos"]].to_dict("index") == {
+        "dr": {"n": 200, "pos": 50},
+        "glaucoma": {"n": 200, "pos": 50},
+    }
+    assert {"gender=female", "race=asian"} <= set(counts["group"])
 
 
 def test_legacy_suite_records_unknown_provenance_and_prints_a_summary(suite_dir, capsys):
@@ -1035,7 +1241,7 @@ def test_strict_suite_succeeds_without_a_legacy_warning_and_keeps_its_invocation
 ):
     with warnings.catch_warnings():
         warnings.simplefilter("error", LegacySuiteWarning)
-        main([str(strict_suite_dir), "--n-boot", "50"])
+        report_cli(strict_suite_dir, "--n-boot", "50")
     assert (strict_suite_dir / "analysis" / "ratio_table.csv").exists()
 
     suite = load_suite(strict_suite_dir)
@@ -1046,7 +1252,7 @@ def test_strict_suite_succeeds_without_a_legacy_warning_and_keeps_its_invocation
 
 
 def test_strict_suite_provenance_carries_the_values_from_invocation_json(strict_suite_dir):
-    main([str(strict_suite_dir), "--n-boot", "50"])
+    report_cli(strict_suite_dir, "--n-boot", "50")
 
     provenance = json.loads((strict_suite_dir / "analysis" / "provenance.json").read_text())
     assert provenance["mode"] == "strict"
@@ -1069,7 +1275,7 @@ def test_strict_suite_not_marked_completed_fails(strict_suite_dir):
     invocation_path.write_text(json.dumps(invocation))
 
     with pytest.raises(SystemExit, match="not marked completed"):
-        main([str(strict_suite_dir), "--n-boot", "50"])
+        report_cli(strict_suite_dir, "--n-boot", "50")
     assert not (strict_suite_dir / "analysis").exists()
 
 
@@ -1080,7 +1286,7 @@ def test_strict_suite_missing_an_expected_setting_fails_and_names_it(strict_suit
     with pytest.raises(
         SystemExit, match="Missing expected setting disease=glaucoma surrogate_kind=noisy_oracle"
     ) as error:
-        main([str(strict_suite_dir), "--n-boot", "50"])
+        report_cli(strict_suite_dir, "--n-boot", "50")
     # Both missing settings are named, separated without a semicolon.
     assert "surrogate_kind=oracle " in str(error.value)
     assert ";" not in str(error.value)
@@ -1102,14 +1308,14 @@ def test_strict_suite_with_a_seed_per_disease_fails_and_names_the_run(tmp_path):
     directory = strict_suite_with_seeds(tmp_path / "suite", {"dr": STRICT_SEED, "glaucoma": 7})
 
     with pytest.raises(SystemExit, match=r"Seed mismatch: glaucoma-.*\.json .*seed=7.*seed=42"):
-        main([str(directory), "--n-boot", "50"])
+        report_cli(directory, "--n-boot", "50")
 
 
 def test_strict_suite_whose_shared_seed_differs_from_the_recorded_one_fails(tmp_path):
     directory = strict_suite_with_seeds(tmp_path / "suite", {"dr": 7, "glaucoma": 7})
 
     with pytest.raises(SystemExit, match=r"Seed mismatch: dr-.*seed=7.*seed=42"):
-        main([str(directory), "--n-boot", "50"])
+        report_cli(directory, "--n-boot", "50")
 
 
 def synthetic_per_image_losses(correct_losses, error_losses):

@@ -23,10 +23,11 @@ from active_testing_benchmark.modeling.train import (
     fit_auxiliary_models,
     split_dataset,
 )
-from active_testing_benchmark.reporting.suite import default_diagnostics_path, run_paths
-
-# The evaluation pool of each benchmark experiment, see `experiments.at_benchmarking`.
-POOL_SPLITS = {"AT_dev": "validation", "AT_final": "test"}
+from active_testing_benchmark.reporting.suite import (
+    POOL_SPLITS,
+    default_diagnostics_path,
+    run_paths,
+)
 
 
 @torch.inference_mode()

@@ -34,6 +34,7 @@ from active_testing_benchmark.active_testing.surrogate import (
     update_random_forest_surrogates,
 )
 from active_testing_benchmark.modeling.registry import log_metrics
+from active_testing_benchmark.pool_allocation import class_allocation
 
 # Every remaining item keeps at least this fraction of its uniform probability, as in
 # the minimum proposal probability of Kossen et al. (2021, app. B.1). AT and PPAT share
@@ -64,19 +65,16 @@ def class_stratified_positions(
     """Draw `size` distinct positions that keep each class's share of the source.
 
     Kossen et al. (2021, app. C.5) evaluate on a new stratified random subset of the
-    test set in every run. Each class receives its proportional quota rounded down,
-    and the remaining places go to the classes with the largest remainders (Hamilton's
-    method). Within a class, positions are drawn uniformly without replacement. They
-    are returned sorted, so the pool keeps the order of the source split.
+    test set in every run. The places per class follow `class_allocation` (Hamilton's
+    method, ties to the smaller label). Within a class, positions are drawn uniformly
+    without replacement. They are returned sorted, so the pool keeps the order of the
+    source split.
     """
     labels = np.asarray(labels)
     if not 1 <= size <= len(labels):
         raise ValueError("The pool size must be between 1 and the source size")
     classes, counts = np.unique(labels, return_counts=True)
-    quotas = size * counts / len(labels)
-    allocation = np.floor(quotas).astype(int)
-    largest_remainders = np.argsort(-(quotas - allocation), kind="stable")
-    allocation[largest_remainders[: size - allocation.sum()]] += 1
+    allocation = class_allocation(counts, size)
     positions = [
         rng.choice(np.flatnonzero(labels == label), size=count, replace=False)
         for label, count in zip(classes, allocation)

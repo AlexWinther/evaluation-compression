@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from active_testing_benchmark.config import REPORT_FIGURES_DIR
+from active_testing_benchmark.config import RAW_DATA_DIR, REPORT_FIGURES_DIR
 from active_testing_benchmark.reporting import (
     figures,
     inspection_panel,
     loss_distribution,
     outputs,
+    pool_counts,
     rank_tests,
     statistics,
     tables,
@@ -56,18 +57,29 @@ def write_ase_and_rank_tests(
     return written
 
 
+# Where `just fairvision-metadata <disease>` saves the FairVision metadata CSVs.
+FAIRVISION_ROOT = RAW_DATA_DIR / "fairvision"
+
+
 def write_outputs(
-    suite_dir: Path, n_boot: int, seed: int, report_dir: Path | None = None
+    suite_dir: Path,
+    n_boot: int,
+    seed: int,
+    report_dir: Path | None = None,
+    fairvision_root: Path = FAIRVISION_ROOT,
 ) -> list[Path]:
     """Load the experiment suite in `suite_dir` and write every output. Returns their paths.
 
     With `report_dir`, the outputs the report includes are also copied there (see
     `outputs.REPORT_SUBDIRS`). The returned paths are those in the analysis directory.
+    The subgroup figures also read the metadata CSV of each disease under `fairvision_root`.
     """
     # Check the report directory first, so a missing submodule never leaves half the outputs.
     if report_dir is not None:
         outputs.check_report_dir(report_dir)
     suite = load_suite(suite_dir)
+    # Likewise for the FairVision metadata, read before any output is written.
+    counts = pool_counts.suite_pool_counts(suite, fairvision_root)
     provenance = outputs.suite_provenance(suite, n_boot, seed)
     print("\n".join(outputs.summary_lines(provenance, suite.analysis_dir, report_dir)))
 
@@ -97,7 +109,7 @@ def write_outputs(
     ).merge(diagnostics, on=statistics.RUN_KEYS, how="left")
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
-    written += write_subgroup_outputs(suite, n_boot, seed)
+    written += write_subgroup_outputs(suite, counts, n_boot, seed)
     written += write_appendix_tables(suite, diagnostics)
     written += loss_distribution.write_loss_distribution(suite)
     written += inspection_panel.write_inspection_panel(suite)
@@ -134,8 +146,14 @@ def write_appendix_tables(suite: ExperimentSuite, diagnostics: pd.DataFrame) -> 
     return written
 
 
-def write_subgroup_outputs(suite: ExperimentSuite, n_boot: int, seed: int) -> list[Path]:
-    """Write `subgroup_ratio_summary_<method>.csv` and `subgroup_ratio_intervals_<method>`."""
+def write_subgroup_outputs(
+    suite: ExperimentSuite, counts: pd.DataFrame, n_boot: int, seed: int
+) -> list[Path]:
+    """Write `subgroup_ratio_summary_<method>.csv` and `subgroup_ratio_intervals_<method>`.
+
+    `counts` are the expected pool counts of `pool_counts.suite_pool_counts`, shown in the
+    figures next to each group.
+    """
     curves = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     written = []
     for name, method in SUBGROUP_METHODS.items():
@@ -144,7 +162,7 @@ def write_subgroup_outputs(suite: ExperimentSuite, n_boot: int, seed: int) -> li
         summary.to_csv(csv_path, index=False)
         written.append(csv_path)
         written += figures.save_figure(
-            figures.subgroup_ratio_interval_plot(summary),
+            figures.subgroup_ratio_interval_plot(summary, counts),
             suite.analysis_dir,
             f"subgroup_ratio_intervals_{name}",
         )
@@ -166,6 +184,15 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--fairvision-root",
+        type=Path,
+        default=FAIRVISION_ROOT,
+        help=(
+            "Directory holding <disease>/metadata.csv, read for the expected group counts "
+            f"of the subgroup figures (default {FAIRVISION_ROOT})"
+        ),
+    )
+    parser.add_argument(
         "--n-boot",
         type=int,
         default=statistics.N_BOOT,
@@ -179,7 +206,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
     try:
-        write_outputs(args.suite_dir, args.n_boot, args.seed, args.report_dir)
+        write_outputs(
+            args.suite_dir, args.n_boot, args.seed, args.report_dir, args.fairvision_root
+        )
     except SuiteError as error:
         raise SystemExit(f"error: {error}") from error
 

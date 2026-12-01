@@ -25,6 +25,10 @@ SURROGATE_TIERS = {
 # Surrogate kinds built from the true labels (oracle surrogates, see GLOSSARY.md): the
 # noise-free oracle and the two noise sweeps. They serve as positive controls.
 ORACLE_SURROGATE_KINDS = ("oracle", "noisy_oracle", "model_noisy_oracle")
+# The evaluation source of each benchmark experiment (the run configuration's `experiment`):
+# the official validation split under the development protocol and the test split under the
+# final one, see `experiments.at_benchmarking`.
+POOL_SPLITS = {"AT_dev": "validation", "AT_final": "test"}
 # The risk the analysis reports. The benchmark currently records only this objective.
 RISK_OBJECTIVE = "unweighted_cross_entropy"
 # Stratified methods are run once per protected attribute. The overall analysis keeps the
