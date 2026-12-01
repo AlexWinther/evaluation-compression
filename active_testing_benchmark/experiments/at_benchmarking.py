@@ -46,6 +46,13 @@ from active_testing_benchmark.modeling.train import (
 # Where each run writes its <run_id>.csv and <run_id>.json unless told otherwise.
 DEFAULT_OUTPUT_DIR = PROJ_ROOT / "reports" / "active-testing" / "AT_benchmarking"
 
+# Pool sizing of the final protocol.
+# The budget and the acquisition batch size are fractions of the evaluation pool.
+FINAL_POOL_SIZE = 1000
+FINAL_BUDGET_FRACTION = 0.5
+FINAL_ACQUISITION_BATCH_FRACTION = 0.01
+FINAL_REPETITIONS = 200
+
 
 def save_results(curves, metadata, output_dir):
     """Save a uniquely identified CSV and JSON sidecar without overwriting prior runs."""
@@ -362,6 +369,11 @@ def run_dev_experiment(
     )
 
 
+def _fraction_of_pool(pool_size: int, fraction: float) -> int:
+    """Return `fraction` of the evaluation pool as a whole number of images, at least one."""
+    return max(1, round(pool_size * fraction))
+
+
 def run_final_experiment(
     disease: str = "dr",
     training_config: TrainingConfig | None = None,
@@ -370,18 +382,27 @@ def run_final_experiment(
     output_dir: Path = DEFAULT_OUTPUT_DIR,
     reuse_trained_model: bool = False,
     checkpoint_dir: Path = MODELS_DIR / "experiment",
-    repetitions: int = 25,
+    repetitions: int = FINAL_REPETITIONS,
     track: bool = True,
     ase_update_every: int | None = None,
     ase_refits: bool = True,
     protected_attribute: str | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
-    pool_size: int | None = None,
+    pool_size: int | None = FINAL_POOL_SIZE,
     budget: int | None = None,
     oracle_noise: float = 0.0,
-    acquisition_batch_size: int = DEFAULT_ACQUISITION_BATCH_SIZE,
+    acquisition_batch_size: int | None = None,
 ):
+    """Run the final protocol on the held-out test split, after a typed confirmation.
+
+    By default every repetition draws a new class-stratified pool of 1,000 test images.
+    The label budget and the acquisition batch size are fractions of that pool rather than
+    fixed counts: when they are not given, the budget is half the pool and the batch is 1%
+    of it, at least one image. With `pool_size=None` the whole test split is one fixed
+    pool, and the fractions apply to its size. Explicitly given values always win over the
+    derived ones.
+    """
     try:
         confirmation = input(
             "This will run the FINAL experiment using the held-out FairVision test set. "
@@ -422,6 +443,14 @@ def run_final_experiment(
         fairvision_data_root=data_root,
     )
 
+    evaluation_pool_size = len(test) if pool_size is None else pool_size
+    if budget is None:
+        budget = _fraction_of_pool(evaluation_pool_size, FINAL_BUDGET_FRACTION)
+    if acquisition_batch_size is None:
+        acquisition_batch_size = _fraction_of_pool(
+            evaluation_pool_size, FINAL_ACQUISITION_BATCH_FRACTION
+        )
+
     return _run_experiment(
         train,
         validation,
@@ -455,7 +484,13 @@ def main():
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument(
-        "--repetitions", type=int, default=50, help="Number of AT benchmark repetitions"
+        "--repetitions",
+        type=int,
+        default=None,
+        help=(
+            "Number of AT benchmark repetitions "
+            f"(default: 50 for development, {FINAL_REPETITIONS} for --FINAL)"
+        ),
     )
     parser.add_argument(
         "--ase-update-every",
@@ -506,22 +541,27 @@ def main():
         default=None,
         help=(
             "Draw a new class-stratified pool of N evaluation images in every repetition "
-            "(default: a frozen pool of the whole evaluation split)"
+            "(default: a frozen pool of the whole evaluation split for development, "
+            f"{FINAL_POOL_SIZE} drawn images for --FINAL)"
         ),
     )
     parser.add_argument(
         "--budget",
         type=int,
         default=None,
-        help="Labels acquired per repetition (default: the whole pool)",
+        help=(
+            "Labels acquired per repetition (default: the whole pool for development, "
+            f"{FINAL_BUDGET_FRACTION * 100:.0f}%% of the pool for --FINAL)"
+        ),
     )
     parser.add_argument(
         "--acquisition-batch-size",
         type=int,
-        default=DEFAULT_ACQUISITION_BATCH_SIZE,
+        default=None,
         help=(
             "Labels every method acquires per step before its proposal is recomputed "
-            f"(default: {DEFAULT_ACQUISITION_BATCH_SIZE})"
+            f"(default: {DEFAULT_ACQUISITION_BATCH_SIZE} for development, "
+            f"{FINAL_ACQUISITION_BATCH_FRACTION * 100:.0f}%% of the pool, at least 1, for --FINAL)"
         ),
     )
     parser.add_argument(
@@ -568,7 +608,7 @@ def main():
         "--no-mlflow", action="store_true", help="Run locally without MLflow tracking"
     )
     args = parser.parse_args()
-    if args.repetitions < 1:
+    if args.repetitions is not None and args.repetitions < 1:
         parser.error("--repetitions must be positive")
     if args.ase_update_every is not None and args.ase_update_every < 1:
         parser.error("--ase-update-every must be positive")
@@ -580,7 +620,7 @@ def main():
         parser.error("--oracle-noise must be in [0, 1]")
     if args.pool_size is not None and args.pool_size < 1:
         parser.error("--pool-size must be positive")
-    if args.acquisition_batch_size < 1:
+    if args.acquisition_batch_size is not None and args.acquisition_batch_size < 1:
         parser.error("--acquisition-batch-size must be positive")
     if args.budget is not None and args.budget < 1:
         parser.error("--budget must be positive")
@@ -601,6 +641,18 @@ def main():
         seed = args.seed if args.seed is not None else secrets.randbits(32)
         logger.info(f"Experiment seed: {seed}")
 
+    # Forward the pool design only when given, so that each protocol's own defaults apply.
+    # The final protocol derives its budget and batch size from the pool size.
+    pool_design = {
+        name: value
+        for name, value in {
+            "repetitions": args.repetitions,
+            "pool_size": args.pool_size,
+            "budget": args.budget,
+            "acquisition_batch_size": args.acquisition_batch_size,
+        }.items()
+        if value is not None
+    }
     runner = run_final_experiment if args.FINAL else run_dev_experiment
     results = runner(
         disease=args.disease,
@@ -617,16 +669,13 @@ def main():
         checkpoint_dir=args.checkpoint_dir,
         output_dir=args.output_dir,
         track=not args.no_mlflow,
-        repetitions=args.repetitions,
         ase_update_every=args.ase_update_every,
         ase_refits=not args.no_ase_refits,
         protected_attribute=args.protected_attribute,
         surrogate_kind=args.surrogate,
         proxy_kind=args.proxy,
         oracle_noise=args.oracle_noise,
-        acquisition_batch_size=args.acquisition_batch_size,
-        pool_size=args.pool_size,
-        budget=args.budget,
+        **pool_design,
     )
     if not isinstance(results, pd.DataFrame):
         pprint(results)

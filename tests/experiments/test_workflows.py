@@ -89,6 +89,11 @@ def tiny_pipeline(tmp_path, monkeypatch):
     }, model_calls
 
 
+# The final protocol defaults to drawn pools of 1,000 images, more than the tiny test split
+# holds, so these tests pin the whole fixed pool and the old batch size for both protocols.
+WHOLE_FIXED_POOL = {"pool_size": None, "budget": 16, "acquisition_batch_size": 25}
+
+
 def runs_for(client, kind):
     experiment_id = client.get_experiment_by_name(EXPERIMENT_NAMES[kind]).experiment_id
     return [
@@ -109,7 +114,7 @@ def test_complete_experiments_log_live_metrics_checkpoints_and_provenance(
         experiment.run_dev_experiment(**arguments, repetitions=2)
     else:
         monkeypatch.setattr("builtins.input", lambda prompt: "FINAL")
-        experiment.run_final_experiment(**arguments, repetitions=2)
+        experiment.run_final_experiment(**arguments, **WHOLE_FIXED_POOL, repetitions=2)
     runs = runs_for(local_mlflow, kind)
     if kind == "model_selection":
         parents = local_mlflow.search_runs(
@@ -385,7 +390,7 @@ def test_pipeline_refits_ase_and_records_custom_frequency(
     monkeypatch.setattr(benchmark, "update_random_forest_surrogates", update)
     monkeypatch.setattr("builtins.input", lambda prompt: "FINAL")
     runner = experiment.run_final_experiment if final else experiment.run_dev_experiment
-    runner(**arguments, repetitions=1, ase_update_every=7)
+    runner(**arguments, **WHOLE_FIXED_POOL, repetitions=1, ase_update_every=7)
     assert updates == [7, 14]
     (run,) = runs_for(local_mlflow, "AT_final" if final else "AT_dev")
     assert run.data.params["ase_update_every"] == "7"
@@ -420,7 +425,7 @@ def test_pipeline_keeps_the_forests_fixed_without_ase_refits(
     monkeypatch.setattr(benchmark, "update_random_forest_surrogates", update)
     monkeypatch.setattr("builtins.input", lambda prompt: "FINAL")
     runner = experiment.run_final_experiment if final else experiment.run_dev_experiment
-    runner(**arguments, repetitions=1, ase_refits=False)
+    runner(**arguments, **WHOLE_FIXED_POOL, repetitions=1, ase_refits=False)
     # With refits the Kossen schedule would refit after 5 and 10 of the 16 labels.
     assert updates == []
     (run,) = runs_for(local_mlflow, "AT_final" if final else "AT_dev")
@@ -428,6 +433,41 @@ def test_pipeline_keeps_the_forests_fixed_without_ase_refits(
     metadata = json.loads(next(arguments["output_dir"].glob("*.json")).read_text())
     assert metadata["configuration"]["ase_refits"] == "none (fixed forests)"
     assert metadata["configuration"]["ase_update_every"] is None
+
+
+def test_final_derives_budget_and_batch_from_the_pool_and_runs_200_repetitions(
+    tiny_pipeline, monkeypatch
+):
+    arguments, _ = tiny_pipeline
+    monkeypatch.setattr("builtins.input", lambda prompt: "FINAL")
+    experiment.run_final_experiment(**arguments, pool_size=10, track=False)
+    metadata = json.loads(next(arguments["output_dir"].glob("*.json")).read_text())
+    configuration = metadata["configuration"]
+    assert configuration["pool_size"] == 10
+    assert configuration["budget"] == 5
+    assert configuration["acquisition_batch_size"] == 1
+    assert configuration["repetitions"] == 200
+
+
+def test_final_defaults_to_a_pool_of_1000_with_half_as_budget_and_1_percent_batches(
+    tiny_pipeline, monkeypatch, tmp_path
+):
+    arguments, _ = tiny_pipeline
+    root = tmp_path / "fairvision" / "dr"
+    data = {
+        "train": TinyData(root, "training", 40),
+        "validation": TinyData(root, "validation", 16),
+        "test": TinyData(root, "test", 1000),
+    }
+    monkeypatch.setattr(experiment, "FairVisionData", lambda **kwargs: data[kwargs["split"]])
+    monkeypatch.setattr("builtins.input", lambda prompt: "FINAL")
+    experiment.run_final_experiment(**arguments, repetitions=1, track=False)
+    metadata = json.loads(next(arguments["output_dir"].glob("*.json")).read_text())
+    configuration = metadata["configuration"]
+    assert configuration["pool_size"] == 1000
+    assert configuration["pool_sampling"] == "class_stratified"
+    assert configuration["budget"] == 500
+    assert configuration["acquisition_batch_size"] == 10
 
 
 @pytest.mark.parametrize("final", [False, True])
