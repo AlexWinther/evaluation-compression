@@ -6,7 +6,14 @@ from pathlib import Path
 import pandas as pd
 
 from active_testing_benchmark.config import REPORT_FIGURES_DIR
-from active_testing_benchmark.reporting import figures, outputs, rank_tests, statistics, tables
+from active_testing_benchmark.reporting import (
+    figures,
+    loss_distribution,
+    outputs,
+    rank_tests,
+    statistics,
+    tables,
+)
 from active_testing_benchmark.reporting.suite import (
     ExperimentSuite,
     SuiteError,
@@ -88,6 +95,7 @@ def write_outputs(
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
     written += write_subgroup_outputs(suite, n_boot, seed)
+    written += loss_distribution.write_loss_distribution(suite)
     written.append(outputs.write_provenance(suite.analysis_dir, provenance))
     print(f"Wrote {len(written)} outputs to {suite.analysis_dir}")
 

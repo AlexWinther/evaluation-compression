@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from active_testing_benchmark.experiments.suite_invocation import complete_suite, start_suite
-from active_testing_benchmark.reporting import figures, rank_tests, statistics
+from active_testing_benchmark.reporting import figures, loss_distribution, rank_tests, statistics
 from active_testing_benchmark.reporting.__main__ import main
 from active_testing_benchmark.reporting.suite import LegacySuiteWarning, load_suite
 from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
@@ -863,3 +863,88 @@ def test_strict_suite_whose_shared_seed_differs_from_the_recorded_one_fails(tmp_
 
     with pytest.raises(SystemExit, match=r"Seed mismatch: dr-.*seed=7.*seed=42"):
         main([str(directory), "--n-boot", "50"])
+
+
+def synthetic_per_image_losses(correct_losses, error_losses):
+    """A binary per-image loss table: correct images of class 0, then errors on class 1.
+
+    An error on class 1 with loss `l` gives class 1 the probability exp(-l), so the model's
+    confidence in the wrong class 0 is 1 - exp(-l).
+    """
+    rows = []
+    for loss in correct_losses:
+        rows.append({"label": 0, "predicted": 0, "probability_1": 1 - np.exp(-loss), "loss": loss})
+    for loss in error_losses:
+        rows.append({"label": 1, "predicted": 0, "probability_1": np.exp(-loss), "loss": loss})
+    table = pd.DataFrame(rows)
+    table.insert(0, "sample_id", [f"{index:05d}" for index in range(len(table))])
+    table.insert(1, "image_path", [f"/data/slo_fundus_{index:05d}.jpg" for index in table.index])
+    table.insert(4, "probability_0", 1 - table["probability_1"])
+    return table
+
+
+def test_loss_concentration_numbers_on_synthetic_losses():
+    # 95 cheap correct images and five confident errors with losses 1 to 5.
+    table = synthetic_per_image_losses([0.01] * 95, [1.0, 2.0, 3.0, 4.0, 5.0])
+
+    numbers = loss_distribution.loss_concentration_numbers(table)
+
+    assert numbers["n_images"] == 100
+    assert numbers["risk"] == pytest.approx((0.95 + 15) / 100)
+    # The costliest 5% are exactly the five errors.
+    assert numbers["top_fraction"] == 0.05
+    assert numbers["top_loss_share"] == pytest.approx(15 / 15.95)
+    # The 50 costliest images hold all five errors, whose median wrong-class
+    # confidence is that of the error with loss 3.
+    assert numbers["costliest_n"] == 50
+    assert numbers["costliest_misclassified"] == 5
+    assert numbers["costliest_median_wrong_class_confidence"] == pytest.approx(1 - np.exp(-3))
+
+
+def test_loss_concentration_numbers_without_errors_has_no_wrong_class_confidence():
+    table = synthetic_per_image_losses([0.1, 0.2, 0.3], [])
+
+    numbers = loss_distribution.loss_concentration_numbers(table)
+
+    # Fewer images than the costliest count: every image is among the costliest.
+    assert numbers["costliest_n"] == 3
+    assert numbers["costliest_misclassified"] == 0
+    assert np.isnan(numbers["costliest_median_wrong_class_confidence"])
+
+
+def test_report_writes_the_loss_distribution_from_the_per_image_losses_of_each_disease(
+    suite_dir, capsys
+):
+    # DR holds its loss in five confident errors, glaucoma spreads it over every image.
+    tables = {
+        "dr": synthetic_per_image_losses([0.01] * 95, [1.0, 2.0, 3.0, 4.0, 5.0]),
+        "glaucoma": synthetic_per_image_losses(list(np.linspace(0.1, 0.6, 100)), []),
+    }
+    for disease, table in tables.items():
+        table.to_csv(loss_distribution.per_image_losses_path(suite_dir, disease), index=False)
+
+    run_report(suite_dir)
+
+    analysis = suite_dir / "analysis"
+    for suffix in (".pdf", ".png"):
+        assert (analysis / f"loss_distribution{suffix}").stat().st_size > 0
+    numbers = pd.read_csv(analysis / "loss_concentration.csv").set_index("disease")
+    assert list(numbers.index) == ["dr", "glaucoma"]
+    assert numbers.loc["dr", "top_loss_share"] == pytest.approx(15 / 15.95)
+    assert numbers.loc["dr", "costliest_misclassified"] == 5
+    assert numbers.loc["glaucoma", "costliest_misclassified"] == 0
+    # The five costliest glaucoma images hold only a little more than 5% of its loss.
+    assert numbers.loc["glaucoma", "top_loss_share"] < 0.1
+    assert "per-image losses" not in capsys.readouterr().out
+
+
+def test_report_without_per_image_losses_skips_the_loss_distribution_and_says_how_to_add_it(
+    suite_dir, capsys
+):
+    run_report(suite_dir)
+
+    assert not (suite_dir / "analysis" / "loss_distribution.pdf").exists()
+    assert not (suite_dir / "analysis" / "loss_concentration.csv").exists()
+    output = capsys.readouterr().out
+    assert "No per-image losses for dr, glaucoma" in output
+    assert "just per-image-losses" in output

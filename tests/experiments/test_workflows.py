@@ -773,3 +773,48 @@ def test_loss_concentration_finds_the_share_of_loss_held_by_confident_errors():
     assert result["top_loss_share"] > 0.9
     assert result["top_median_confidence"] > 0.99
     assert result["class_counts"] == [19, 1]
+
+
+def test_per_image_losses_records_each_image_with_its_label_probabilities_and_loss(tmp_path):
+    from active_testing_benchmark.experiments.per_image_losses import per_image_losses
+    from active_testing_benchmark.reporting.loss_distribution import read_per_image_losses
+
+    class EvaluationSource(Dataset):
+        """Three images whose logits are the image itself: two correct, one error."""
+
+        images = torch.tensor([[2.0, 0.0], [0.0, 1.0], [3.0, 0.0]])
+        labels = [0, 1, 1]
+        sample_ids = ["00007", "00012", "00031"]
+        image_paths = [tmp_path / f"slo_fundus_{sample}.jpg" for sample in sample_ids]
+
+        def __len__(self):
+            return len(self.labels)
+
+        def __getitem__(self, index):
+            return {"image": self.images[index], "label": self.labels[index]}
+
+    class Identity(nn.Module):
+        def forward(self, X):
+            return X
+
+    table = per_image_losses(Identity(), EvaluationSource(), "cpu", batch_size=2)
+    table.to_csv(tmp_path / "per_image_losses_dr.csv", index=False)
+    table = read_per_image_losses(tmp_path / "per_image_losses_dr.csv")
+
+    assert list(table.columns) == [
+        "sample_id",
+        "image_path",
+        "label",
+        "predicted",
+        "probability_0",
+        "probability_1",
+        "loss",
+    ]
+    assert list(table["sample_id"]) == ["00007", "00012", "00031"]
+    assert table["image_path"].iloc[2] == str(tmp_path / "slo_fundus_00031.jpg")
+    assert list(table["label"]) == [0, 1, 1]
+    assert list(table["predicted"]) == [0, 1, 0]
+    # Softmax of the logits (3, 0): the error gives its true class 1 / (1 + e^3).
+    assert table["probability_1"].iloc[2] == pytest.approx(1 / (1 + np.exp(3)))
+    assert table["loss"].iloc[2] == pytest.approx(np.log(1 + np.exp(3)))
+    assert table["loss"].iloc[1] == pytest.approx(np.log(1 + np.exp(-1)))

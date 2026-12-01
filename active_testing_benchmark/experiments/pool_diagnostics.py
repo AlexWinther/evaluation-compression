@@ -30,6 +30,22 @@ POOL_SPLITS = {"AT_dev": "validation", "AT_final": "test"}
 
 
 @torch.inference_mode()
+def predicted_log_probabilities(
+    model: torch.nn.Module, dataset: Dataset, device: torch.device | str, batch_size: int = 64
+) -> tuple[np.ndarray, np.ndarray]:
+    """The model's log class probabilities and the true labels of every image, in order.
+
+    The log softmax is taken in double precision, so the loss of a confident prediction
+    keeps its digits.
+    """
+    model.eval()
+    log_probabilities, labels = [], []
+    for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False):
+        log_probabilities.append(model(batch["image"].to(device)).cpu().double().log_softmax(1))
+        labels.append(torch.as_tensor(batch["label"]).long())
+    return torch.cat(log_probabilities).numpy(), torch.cat(labels).numpy()
+
+
 def loss_concentration(
     model: torch.nn.Module,
     dataset: Dataset,
@@ -43,13 +59,7 @@ def loss_concentration(
     proposal finds the images that hold it. Confident errors are hard to find for
     any proposal built from the classifier's confidence.
     """
-    model.eval()
-    log_probabilities, labels = [], []
-    for batch in DataLoader(dataset, batch_size=batch_size, shuffle=False):
-        log_probabilities.append(model(batch["image"].to(device)).cpu().double().log_softmax(1))
-        labels.append(torch.as_tensor(batch["label"]).long())
-    log_probabilities = torch.cat(log_probabilities).numpy()
-    labels = torch.cat(labels).numpy()
+    log_probabilities, labels = predicted_log_probabilities(model, dataset, device, batch_size)
     losses = -log_probabilities[np.arange(len(labels)), labels]
     misclassified = log_probabilities.argmax(1) != labels
     top = np.argsort(-losses)[: max(1, round(top_fraction * len(losses)))]

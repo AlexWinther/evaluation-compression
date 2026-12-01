@@ -241,6 +241,10 @@ surrogate-experiment *args: requirements
 pool-diagnostics run *args: requirements
     uv run python -m active_testing_benchmark.experiments.pool_diagnostics "$@"
 
+# Save each model under test's per-image losses on its evaluation source next to a suite's runs
+per-image-losses suite_dir *args: requirements
+    uv run python -m active_testing_benchmark.experiments.per_image_losses "$@"
+
 # Write the tables and figures of an experiment suite under its analysis directory
 report-results *args: requirements
     #!/usr/bin/env bash

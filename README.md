@@ -511,6 +511,7 @@ method beats uniform sampling.
 | `surrogate_quality`, `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, against its surrogate diagnostics (variance gains shown as predicted variance ratios) |
 | `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat` |
 | `subgroup_ratio_summary_<method>.csv` | The same subgroup comparisons at full precision |
+| `loss_distribution`, `loss_concentration.csv` | Loss concentration curve and per-image loss density, and the top 5% loss share and the errors among the 50 costliest images, per disease (needs `per-image-losses` first) |
 | `provenance.json` | Protocol, seed, git commit and mode of the suite (null when unknown) |
 
 Nothing is written outside the analysis directory unless `--report-dir` is
@@ -545,6 +546,21 @@ size, budget, pool sampling) differs from the other runs of its disease.
 
 `notebooks/reporting.ipynb` is a local, uncommitted notebook that loads a suite
 through the same package and shows the figures inline.
+
+#### Per-image losses
+
+The loss-distribution outputs need the per-image losses of each disease's model
+under test on its evaluation source. Reporting never runs a model, so write them
+once per suite before `report-results`:
+
+```bash
+just per-image-losses reports/active-testing/thesis-experiments
+```
+
+It saves `per_image_losses_<disease>.csv` next to the suite's benchmark runs,
+one row per image with its sample ID, image path, label, predicted class, class
+probabilities and cross-entropy loss. Without these files `report-results`
+skips the loss distribution and says so.
 
 #### Pool diagnostics
 
