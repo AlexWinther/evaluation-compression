@@ -139,8 +139,18 @@ RATIO_BAND_COLUMNS = {"pointwise": ("lo", "hi"), "simultaneous": ("sim_lo", "sim
 
 @contextmanager
 def figure_style() -> Iterator[None]:
-    """Apply the shared figure style: seaborn's white axes in the paper context."""
-    style = {**sns.axes_style("white"), **sns.plotting_context("paper", font_scale=1.1)}
+    """Apply the shared figure style: seaborn's white axes in the paper context.
+
+    The style keeps the sans-serif fonts already in force (matplotlib's default is DejaVu
+    Sans). Seaborn's style puts Arial first, but figures are saved after this context closes
+    and are then drawn in the fonts in force outside it, so a layout sized for Arial (tight
+    layout, tick thinning, count columns) would not fit the wider text that is drawn.
+    """
+    style = {
+        **sns.axes_style("white"),
+        **sns.plotting_context("paper", font_scale=1.1),
+        "font.sans-serif": mpl.rcParams["font.sans-serif"],
+    }
     with mpl.rc_context(style):
         yield
 

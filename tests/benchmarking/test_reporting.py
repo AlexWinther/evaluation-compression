@@ -4,6 +4,7 @@ import warnings
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.font_manager import FontProperties, findfont
 from matplotlib.lines import AxLine
 from matplotlib.text import Text
 import numpy as np
@@ -837,12 +838,23 @@ def test_subgroup_ratio_interval_plot_shows_counts_left_of_each_panel_and_names_
     glaucoma_counts = rendered_extents(figure, glaucoma_ax.texts)
     assert dr_ax.bbox.x1 < min(box.x0 for box in glaucoma_counts)
     assert max(box.x1 for box in glaucoma_counts) < glaucoma_ax.bbox.x0
-    # No two ratio tick labels touch, and 1 is always labelled.
+    # Ratio tick labels keep the intended gap as drawn, and 1 is always labeled.
+    gap = figures.TICK_LABEL_GAP * figure.dpi / 72
     for ax in (dr_ax, glaucoma_ax):
         labels = [label for label in ax.get_xticklabels() if label.get_visible()]
         assert "1" in {label.get_text() for label in labels}
         boxes = sorted(rendered_extents(figure, labels), key=lambda box: box.x0)
-        assert all(left.x1 < right.x0 for left, right in zip(boxes, boxes[1:]))
+        assert all(right.x0 - left.x1 >= gap for left, right in zip(boxes, boxes[1:]))
+
+
+def test_figure_style_lays_out_text_in_the_font_the_figures_are_drawn_in():
+    # Figures are laid out inside `figure_style` but saved after it, so a different font
+    # inside it would size the layout for text narrower or wider than the one drawn.
+    font = FontProperties(size=10)
+    drawn = findfont(font)
+    with figures.figure_style():
+        assert findfont(font) == drawn
+
 
 
 # Labels per race group (White, Black, Asian) at 100 labels in the expensive tier, for the
