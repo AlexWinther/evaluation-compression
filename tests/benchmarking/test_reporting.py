@@ -576,9 +576,10 @@ def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_
     )
 
     rows = summary.set_index(["surrogate_tier", "group"])
-    # Men fail on coverage, and Asian patients pass in the cheap tier only, so both drop out.
+    # Men fail on coverage, and Asian patients pass in the cheap tier only, so neither is
+    # compared at any budget.
     shown = {statistics.OVERALL_GROUP, "gender=female", "race=black", statistics.ALL_GROUPS}
-    assert set(summary["group"]) == shown
+    assert set(summary.loc[summary["n_budgets"] != 0, "group"]) == shown
     # Half the error is a quarter of the MSE, in every group and every bootstrap replicate.
     for tier in ("cheap", "expensive"):
         for group in shown:
@@ -597,11 +598,36 @@ def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_
     assert (black["first_n_labels"], black["n_budgets"]) == (60, 1)
 
 
+def test_subgroup_ratio_summary_keeps_a_left_out_group_as_a_row_without_estimates():
+    curves = subgroup_curves(kossen_scale=0.5)
+    summary = statistics.subgroup_ratio_summary(curves, "KossenActiveTesting", n_boot=50, seed=0)
+
+    # Asian patients never pass the label rule in both tiers, so they keep a row per tier
+    # with their attribute and pool size, no compared budgets and no estimates.
+    asian = summary[summary["group"] == "race=asian"].set_index("surrogate_tier")
+    assert sorted(asian.index) == ["cheap", "expensive"]
+    assert (asian["attribute"] == "race").all()
+    assert (asian["pool_n"] == 50).all()
+    assert (asian["n_budgets"] == 0).all()
+    estimates = ["first_n_labels", "geo_mean_ratio", "lo", "hi", "p", "p_holm"]
+    assert asian[estimates].isna().all().all()
+
+    # Without Asian patients in the curves, every compared row is the same: the left-out
+    # group is outside the Holm family and outside the geometric mean over the shown groups.
+    without_asian = curves.drop(columns=[c for c in curves.columns if c.endswith("race=asian")])
+    reference = statistics.subgroup_ratio_summary(
+        without_asian, "KossenActiveTesting", n_boot=50, seed=0
+    )
+    compared = summary[summary["group"] != "race=asian"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(compared, reference)
+
+
 def test_subgroup_ratio_summary_holm_adjusts_over_every_group_and_across_group_row():
     summary = statistics.subgroup_ratio_summary(
         subgroup_curves(kossen_scale=0.5), "KossenActiveTesting", n_boot=50, seed=0
     )
 
+    summary = summary[summary["n_budgets"] != 0]  # men and Asian patients are left out
     # Every replicate lies below a ratio of 1, so each p-value is the floor of 1 / 50.
     assert summary["p"].tolist() == pytest.approx([0.02] * len(summary))
     # The family is women, Black patients and the across-group mean in both tiers, six tests,
@@ -619,6 +645,7 @@ def test_overall_significance_carries_the_overall_p_holm_into_the_overall_row():
             subgroup_summary_row(statistics.OVERALL_GROUP, 0.71, 0.001, np.nan),
             subgroup_summary_row("gender=female", 0.73, 0.01, 0.06),
             subgroup_summary_row(statistics.ALL_GROUPS, 0.8, 0.02, 0.04),
+            subgroup_summary_row("race=asian", np.nan, np.nan, np.nan) | {"n_budgets": 0},
         ]
     )
     overall = pd.DataFrame(
@@ -648,7 +675,10 @@ def test_overall_significance_carries_the_overall_p_holm_into_the_overall_row():
     assert rows.loc[statistics.OVERALL_GROUP, "p_holm_family"] == "overall"
     assert rows.loc["gender=female", "p_holm"] == pytest.approx(0.06)
     assert rows.loc[statistics.ALL_GROUPS, "p_holm"] == pytest.approx(0.04)
-    assert set(rows.drop(index=statistics.OVERALL_GROUP)["p_holm_family"]) == {"subgroup"}
+    compared = rows.drop(index=[statistics.OVERALL_GROUP, "race=asian"])
+    assert set(compared["p_holm_family"]) == {"subgroup"}
+    # A group left out by the label rule is tested in no family.
+    assert rows.loc["race=asian", "p_holm_family"] == ""
     assert summary["p_holm"].isna().iloc[0]  # the input is left unchanged
 
 
@@ -726,6 +756,7 @@ def subgroup_summary_row(group, geo_mean_ratio, p, p_holm):
         "attribute": group.split("=")[0] if "=" in group else "",
         "group": group,
         "pool_n": 50.0 if "=" in group else np.nan,
+        "n_budgets": np.nan if group == statistics.ALL_GROUPS else 40.0,
         "geo_mean_ratio": geo_mean_ratio,
         "lo": geo_mean_ratio * 0.9,
         "hi": geo_mean_ratio * 1.1,

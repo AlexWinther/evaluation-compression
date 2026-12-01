@@ -447,7 +447,8 @@ SUBGROUP_ATTRIBUTES = ("gender", "race")
 # tiers. With fewer labels a subgroup risk estimate is too noisy for its MSE ratio to say much
 # about the method. Seyyed-Kalantari et al. (2021) left out every subgroup with 15 or fewer
 # members as too unreliable, and we apply the same count to labelled members, because they are
-# what a subgroup estimate rests on. A group that never reaches the threshold drops out. The
+# what a subgroup estimate rests on. A group that never reaches the threshold is left out of
+# the comparison, but keeps a row without estimates, so the figures can show it greyed out. The
 # overall-risk row of the subgroup summary follows the same rule.
 SUBGROUP_LABEL_THRESHOLD = 15
 SUBGROUP_LABEL_COVERAGE = 0.9
@@ -482,6 +483,15 @@ def _compared_log_mse(errors: np.ndarray, counted: np.ndarray, weights: np.ndarr
     return np.log((weights @ squared) / (weights @ counted))
 
 
+def is_left_out(summary: pd.DataFrame) -> pd.Series:
+    """Whether each row of a `subgroup_ratio_summary` is a group the label rule leaves out.
+
+    Such a group is compared at no budget (`n_budgets` 0) and has no estimates. The
+    `ALL_GROUPS` rows have no `n_budgets` and are never left out.
+    """
+    return summary["n_budgets"] == 0
+
+
 def subgroup_ratio_summary(
     curves: pd.DataFrame,
     method: str,
@@ -500,7 +510,10 @@ def subgroup_ratio_summary(
     counts when it has more than `label_threshold` acquired labels for both methods and both
     tiers. It is compared only at budgets where it counts in at least `label_coverage` of the
     repetitions, and the MSE at such a budget averages over the repetitions where it counts.
-    A group that never reaches the threshold is left out. The overall risk follows the same
+    A group compared at no budget is left out: it keeps a row per tier with `n_budgets` 0
+    and empty `first_n_labels`, `geo_mean_ratio`, `lo`, `hi`, `p` and `p_holm`, so the
+    summary records the exclusion. It is outside the Holm family and the geometric mean over
+    the shown groups, so it changes no other row. The overall risk follows the same
     rule, and since its acquired labels are the budget in every repetition, it is compared at
     the budgets of more than `label_threshold` labels.
 
@@ -510,8 +523,8 @@ def subgroup_ratio_summary(
     (group `ALL_GROUPS`).
 
     `p` is the bootstrap p-value of `bootstrap_p_value`, from the same replicates as the
-    interval. `p_holm` adjusts `p` over the subgroup family of this method: every reporting
-    group row and every `ALL_GROUPS` row, across diseases and tiers (24 tests for two
+    interval. `p_holm` adjusts `p` over the subgroup family of this method: every compared
+    reporting group row and every `ALL_GROUPS` row, across diseases and tiers (24 tests for two
     diseases, two tiers and five groups that pass the label rule). The overall risk row has
     no `p_holm` here, since `geo_mean_ratio_summary` tests the overall risk in its own family.
     `with_overall_significance` carries that family's `p_holm` into the overall row.
@@ -538,6 +551,12 @@ def subgroup_ratio_summary(
         group_replicates: dict[str, list[np.ndarray]] = {tier: [] for tier in SUBGROUP_TIERS}
         for group in [None, *groups]:
             pool_n = in_disease["pool_size" if group is None else f"pool_n_{group}"].mean()
+            # The columns that name the group, shared by its compared and left-out rows.
+            group_columns = {
+                "attribute": "" if group is None else group.split("=")[0],
+                "group": OVERALL_GROUP if group is None else group,
+                "pool_n": float(pool_n),
+            }
             errors = {
                 (tier, name): _subgroup_error_matrix(by_tier[tier], name, group).to_numpy()
                 for tier in SUBGROUP_TIERS
@@ -563,6 +582,12 @@ def subgroup_ratio_summary(
                 )
             compared = counted.mean(axis=0) >= label_coverage
             if not compared.any():
+                # Left out at every budget: a row per tier records the exclusion, with no
+                # estimates, so it joins neither the Holm family nor the across-group mean.
+                rows += [
+                    {"disease": disease, "surrogate_tier": tier, **group_columns, "n_budgets": 0}
+                    for tier in SUBGROUP_TIERS
+                ]
                 continue
             counted = counted[:, compared]
             errors = {key: error[:, compared] for key, error in errors.items()}
@@ -586,9 +611,7 @@ def subgroup_ratio_summary(
                     {
                         "disease": disease,
                         "surrogate_tier": tier,
-                        "attribute": "" if group is None else group.split("=")[0],
-                        "group": OVERALL_GROUP if group is None else group,
-                        "pool_n": float(pool_n),
+                        **group_columns,
                         "first_n_labels": int(n_labels[compared].min()),
                         "n_budgets": int(compared.sum()),
                         "geo_mean_ratio": float(np.exp(estimate)),
@@ -615,7 +638,7 @@ def subgroup_ratio_summary(
                 }
             )
     summary = pd.DataFrame(rows)
-    family = summary["group"] != OVERALL_GROUP
+    family = (summary["group"] != OVERALL_GROUP) & ~is_left_out(summary)
     summary.loc[family, "p_holm"] = holm_adjust(summary.loc[family, "p"].to_numpy())
     return summary
 
@@ -631,7 +654,8 @@ def with_overall_significance(
     Holm-significant exactly when the overall analysis does. Its significance therefore
     comes from the overall analysis, and the overall row does not join the subgroup Holm
     family. The added column `p_holm_family` says which family each `p_holm` belongs to:
-    `overall` for the overall row and `subgroup` for every other row.
+    `overall` for the overall row, empty for a group the label rule leaves out (`n_budgets`
+    0), which is tested in no family, and `subgroup` for every other row.
 
     The overall row's ratio and interval are still those of `subgroup_ratio_summary`, which
     compares only the budgets of more than `SUBGROUP_LABEL_THRESHOLD` labels, whereas the
@@ -643,7 +667,9 @@ def with_overall_significance(
     is_overall = marked["group"] == OVERALL_GROUP
     overall_keys = pd.MultiIndex.from_frame(marked.loc[is_overall, keys])
     marked.loc[is_overall, "p_holm"] = overall_p_holm.reindex(overall_keys).to_numpy()
-    marked["p_holm_family"] = np.where(is_overall, "overall", "subgroup")
+    marked["p_holm_family"] = np.select(
+        [is_overall, is_left_out(marked)], ["overall", ""], "subgroup"
+    )
     return marked
 
 
