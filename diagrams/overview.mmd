@@ -14,7 +14,7 @@ flowchart LR
     direction TB
     P[("Unlabeled pool<br/>N fundus images<br/>+ demographics")]
     F["Fixed classifier <i>f</i><br/>ResNet-18"]
-    S["Surrogates and proxy<br/>random forests or<br/>ResNet-18 ensemble"]
+    S["Surrogates and proxy<br/>random forests or<br/>ResNet-18 ensemble<br/>used for active methods"]
     M["<b>Evaluation method</b><br/>passive: uniform, stratified<br/>active: Kossen et al., ASE, PPAT"]
   end
 
@@ -26,7 +26,7 @@ flowchart LR
     A --> O --> U --> A
   end
 
-  E["<b>Estimate</b><br/>overall risk<br/>subgroup risks"]
+  E["<b>Estimate</b><br/>overall risk<br/>subgroup risks<br/>after each batch"]
   R[("Full-pool reference<br/>overall and<br/>subgroup risks")]
   C["<b>Compare</b><br/>estimation error<br/>across budgets and runs"]
 
