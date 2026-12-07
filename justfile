@@ -111,6 +111,10 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
     fi
 
     diseases=(dr glaucoma)
+    # The protected attributes every run reports subgroup risks for and stratifies on. The
+    # thesis analyses gender and race only. Each further attribute would add two stratified
+    # sampling runs to every repetition.
+    attributes=(gender race)
     noisy_oracle_levels=(0.01 0.02 0.03 0.05 0.075 0.1 0.15 0.2 0.3 0.5)
 
     # Every setting run for each disease, as "surrogate proxy oracle_noise", in run order.
@@ -162,6 +166,7 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
         --argument "budget=$budget" --argument "acquisition_batch_size=$acquisition_batch_size" \
         --argument "checkpoint_dir=$checkpoint_dir" \
         --argument "reuse_trained_model=$reuse_trained_model" \
+        --argument "attributes=${attributes[*]}" \
         "${disease_flags[@]}" "${setting_flags[@]}" \
         -- ${extra_flags[@]+"${extra_flags[@]}"}
 
@@ -180,6 +185,7 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
     if [[ -n "$acquisition_batch_size" ]]; then
         common+=(--acquisition-batch-size "$acquisition_batch_size")
     fi
+    common+=(--attributes "${attributes[@]}")
     common+=(--output-dir "$results_dir" ${extra_flags[@]+"${extra_flags[@]}"})
 
     # Only the first run of a disease, the expensive surrogate and proxy, may train the
