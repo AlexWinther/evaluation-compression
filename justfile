@@ -112,14 +112,14 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
 
     diseases=(dr glaucoma)
     noisy_oracle_levels=(0.01 0.02 0.03 0.05 0.075 0.1 0.15 0.2 0.3 0.5)
-    model_noisy_oracle_levels=(0.05 0.1 0.2 0.4 0.6 0.8 1.0)
 
     # Every setting run for each disease, as "surrogate proxy oracle_noise", in run order.
     # The runs below and the expected settings in invocation.json both come from this
     # list, so the two cannot disagree. The first setting is the expensive surrogate and
     # proxy, the only run of a disease that may train the model under test and the deep
     # ensemble. Then come the cheap surrogate and proxy, the oracle run (perfect surrogate
-    # and proxy), the noise <-> oracle sweep and the noise <-> model sweep.
+    # and proxy) and the noise <-> oracle sweep. The model-noisy oracle is not part of the
+    # suite, since its sweep added no finding that the noisy oracle's sweep does not show.
     settings=(
         "resnet_ensemble resnet_ensemble 0"
         "forest imagenet_probe 0"
@@ -127,9 +127,6 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
     )
     for noise in "${noisy_oracle_levels[@]}"; do
         settings+=("noisy_oracle noisy_oracle $noise")
-    done
-    for noise in "${model_noisy_oracle_levels[@]}"; do
-        settings+=("model_noisy_oracle model_noisy_oracle $noise")
     done
 
     # One seed for both diseases. It fixes the protocol's data splits and evaluation
