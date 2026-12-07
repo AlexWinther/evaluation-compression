@@ -371,6 +371,11 @@ every requested marginal attribute. Use `--protected-attribute` to restrict
 stratification to `gender`, `race`, `ethnicity`, `language`, `maritalstatus`, or
 `age_group`.  All available marginal attributes are still reported.
 
+Use `--attributes` to restrict both the reported attributes and the stratified
+runs, for example `--attributes gender race`. Each attribute adds two stratified
+sampling runs per repetition, so this shortens a benchmark. The thesis recipes
+below pass `--attributes gender race`, the two attributes the thesis analyses.
+
 For example:
 
 ```bash

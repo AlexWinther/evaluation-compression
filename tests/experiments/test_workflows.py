@@ -488,6 +488,24 @@ def test_cli_forwards_protected_attribute(monkeypatch, final, protected_attribut
     assert calls[0]["protected_attribute"] == protected_attribute
 
 
+@pytest.mark.parametrize("final", [False, True])
+@pytest.mark.parametrize("attributes", [None, ("gender", "race")])
+def test_cli_forwards_attributes(monkeypatch, final, attributes):
+    arguments = ["experiment", "--no-mlflow"]
+    runner_name = "run_final_experiment" if final else "run_dev_experiment"
+    if final:
+        arguments.append("--FINAL")
+    if attributes is not None:
+        arguments.extend(["--attributes", *attributes])
+    monkeypatch.setattr("sys.argv", arguments)
+    calls = []
+    monkeypatch.setattr(experiment, runner_name, lambda **kwargs: calls.append(kwargs) or {})
+
+    experiment.main()
+
+    assert calls[0]["attributes"] == attributes
+
+
 def test_cli_rejects_raw_age_as_protected_attribute(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["experiment", "--protected-attribute", "age"])
 
@@ -583,6 +601,34 @@ def test_run_experiment_selects_columns_for_benchmark_and_metadata(
     metadata = json.loads(metadata_path.read_text())
     assert metadata["configuration"]["protected_columns"] == list(expected_columns)
     assert metadata["configuration"]["stratification_attribute"] == protected_attribute
+
+
+def test_run_experiment_restricts_the_benchmark_to_the_given_attributes(monkeypatch, tmp_path):
+    benchmark_arguments = stub_experiment_stages(monkeypatch)
+
+    run_stubbed_experiment(tmp_path, attributes=("race",))
+
+    assert benchmark_arguments["protected_columns"] == ("race",)
+    metadata = json.loads(next((tmp_path / "results").glob("*.json")).read_text())
+    assert metadata["configuration"]["protected_columns"] == ["race"]
+
+
+@pytest.mark.parametrize(
+    "attributes,protected_attribute",
+    [(("ethnicity",), None), (("race",), "gender")],
+)
+def test_run_experiment_rejects_attributes_it_cannot_use(
+    monkeypatch, tmp_path, attributes, protected_attribute
+):
+    """An attribute missing from the data, or stratification on an attribute left out."""
+    benchmark_arguments = stub_experiment_stages(monkeypatch)
+
+    with pytest.raises(ValueError, match="not available"):
+        run_stubbed_experiment(
+            tmp_path, attributes=attributes, protected_attribute=protected_attribute
+        )
+
+    assert not benchmark_arguments
 
 
 @pytest.mark.parametrize(

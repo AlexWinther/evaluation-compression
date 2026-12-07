@@ -52,6 +52,15 @@ FINAL_POOL_SIZE = 1000
 FINAL_BUDGET_FRACTION = 0.5
 FINAL_ACQUISITION_BATCH_FRACTION = 0.01
 FINAL_REPETITIONS = 200
+# Protected attributes the CLI accepts. Raw `age` is left out in favour of `age_group`.
+PROTECTED_ATTRIBUTE_CHOICES = (
+    "gender",
+    "race",
+    "ethnicity",
+    "language",
+    "maritalstatus",
+    "age_group",
+)
 
 
 def save_results(curves, metadata, output_dir):
@@ -112,6 +121,7 @@ def _run_experiment(
     ase_update_every: int | None = None,
     ase_refits: bool = True,
     protected_attribute: str | None = None,
+    attributes: tuple[str, ...] | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
     pool_size: int | None = None,
@@ -191,14 +201,26 @@ def _run_experiment(
         available_protected_columns = tuple(
             column for column in reference_metrics["subgroup_metrics"] if column != "age"
         )
-        if (
-            protected_attribute is not None
-            and protected_attribute not in available_protected_columns
-        ):
+        # Without `attributes` every available attribute is reported and stratified on. With
+        # it, only the named ones are. Each attribute adds two stratified sampling runs per
+        # repetition, so leaving out attributes that are not analysed shortens a benchmark.
+        if attributes is None:
+            protected_columns = available_protected_columns
+        else:
+            unavailable = [
+                attribute
+                for attribute in attributes
+                if attribute not in available_protected_columns
+            ]
+            if unavailable:
+                raise ValueError(
+                    f"Attributes {unavailable} are not available in the evaluation data"
+                )
+            protected_columns = tuple(attributes)
+        if protected_attribute is not None and protected_attribute not in protected_columns:
             raise ValueError(
                 f"Protected attribute {protected_attribute!r} is not available in the evaluation data"
             )
-        protected_columns = available_protected_columns
         if run is not None:
             mlflow.set_tag("stage", "auxiliary_fit")
             mlflow.log_param("protected_columns", json.dumps(protected_columns))
@@ -308,6 +330,7 @@ def run_dev_experiment(
     ase_update_every: int | None = None,
     ase_refits: bool = True,
     protected_attribute: str | None = None,
+    attributes: tuple[str, ...] | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
     pool_size: int | None = None,
@@ -360,6 +383,7 @@ def run_dev_experiment(
         ase_update_every=ase_update_every,
         ase_refits=ase_refits,
         protected_attribute=protected_attribute,
+        attributes=attributes,
         surrogate_kind=surrogate_kind,
         proxy_kind=proxy_kind,
         oracle_noise=oracle_noise,
@@ -387,6 +411,7 @@ def run_final_experiment(
     ase_update_every: int | None = None,
     ase_refits: bool = True,
     protected_attribute: str | None = None,
+    attributes: tuple[str, ...] | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
     pool_size: int | None = FINAL_POOL_SIZE,
@@ -466,6 +491,7 @@ def run_final_experiment(
         ase_update_every=ase_update_every,
         ase_refits=ase_refits,
         protected_attribute=protected_attribute,
+        attributes=attributes,
         surrogate_kind=surrogate_kind,
         proxy_kind=proxy_kind,
         oracle_noise=oracle_noise,
@@ -566,9 +592,19 @@ def main():
     )
     parser.add_argument(
         "--protected-attribute",
-        choices=("gender", "race", "ethnicity", "language", "maritalstatus", "age_group"),
+        choices=PROTECTED_ATTRIBUTE_CHOICES,
         default=None,
         help="Stratify by one attribute (default: run each available attribute)",
+    )
+    parser.add_argument(
+        "--attributes",
+        nargs="+",
+        choices=PROTECTED_ATTRIBUTE_CHOICES,
+        default=None,
+        help=(
+            "Protected attributes to report subgroup risks for and to stratify on "
+            "(default: every available attribute)"
+        ),
     )
     parser.add_argument(
         "--checkpoint-metric",
@@ -672,6 +708,7 @@ def main():
         ase_update_every=args.ase_update_every,
         ase_refits=not args.no_ase_refits,
         protected_attribute=args.protected_attribute,
+        attributes=None if args.attributes is None else tuple(args.attributes),
         surrogate_kind=args.surrogate,
         proxy_kind=args.proxy,
         oracle_noise=args.oracle_noise,
