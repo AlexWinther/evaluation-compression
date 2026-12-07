@@ -454,10 +454,10 @@ def ase_rmse_plot(
 
 # Oracle sweeps of the surrogate-quality figure: surrogate kind -> (line style, legend label).
 # Each sweep is drawn as a line over its noise levels, starting at the perfect oracle. Dashes
-# are kept for the identity line of the Kossen panel, so no sweep is dashed.
+# are kept for the identity line of the Kossen panel, so no sweep is dashed. The thesis suite
+# runs only the noisy oracle. Runs of the model-noisy oracle in an older suite are not drawn.
 ORACLE_SWEEPS = {
     "noisy_oracle": ("-", "Noisy oracle"),
-    "model_noisy_oracle": (":", "Model-noisy oracle"),
 }
 # Line style and legend label of the line where the MSE ratio equals the predicted one.
 IDENTITY_LINE_STYLE = "--"

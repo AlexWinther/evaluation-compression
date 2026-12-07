@@ -221,10 +221,9 @@ repetitions, resampled pools of 500, a budget of 250 and acquisition batches of
 2. the cheap condition (`--surrogate forest --proxy imagenet_probe --no-ase-refits`),
 3. the oracle control (`--surrogate oracle --proxy oracle`),
 4. `noisy_oracle` at noise 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3
-   and 0.5,
-5. `model_noisy_oracle` at noise 0.05, 0.1, 0.2, 0.4, 0.6, 0.8 and 1.0.
+   and 0.5.
 
-That is 40 runs. By default the first run of each disease trains the model under
+That is 26 runs. By default the first run of each disease trains the model under
 test, which replaces any checkpoint already in the checkpoint directory. The
 deep-ensemble surrogate is cached per seed, so that run also trains a new
 ensemble. Every later run of that disease reuses both. The total running time
@@ -277,7 +276,7 @@ The final protocol has its own recipe with the same options:
 just thesis-experiments-final
 ```
 
-It runs the same 40 settings with `--FINAL` on the held-out FairVision test
+It runs the same 26 settings with `--FINAL` on the held-out FairVision test
 split, with 200 repetitions, resampled pools of 1,000, checkpoints in
 `models/final` and results in `reports/active-testing/thesis-experiments-final`.
 The budget (half the pool) and the acquisition batch size (1% of the pool) are
