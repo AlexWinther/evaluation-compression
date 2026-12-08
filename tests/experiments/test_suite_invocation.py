@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from active_testing_benchmark.experiments import suite_invocation
+from active_testing_benchmark.experiments import seed_plan, suite_invocation
 
 
 def start_suite(results_dir, *extra):
@@ -111,3 +111,19 @@ def test_complete_marks_the_suite_completed(tmp_path):
     invocation = json.loads((results_dir / "invocation.json").read_text())
     assert invocation["completed"] is True
     assert invocation["seed"] == 42
+
+
+def test_seed_plan_derives_the_same_seeds_and_continues_only_the_same_set(tmp_path):
+    settings = {"protocol": "development", "repetitions": "100"}
+    seeds = seed_plan.plan_seeds(tmp_path / "set", base_seed=5, count=3, settings=settings)
+
+    assert len(set(seeds)) == 3
+    assert seeds == seed_plan.derive_seeds(5, 3)
+    stored = json.loads((tmp_path / "set" / seed_plan.SEED_PLAN_FILENAME).read_text())
+    assert stored == {"base_seed": 5, "seeds": seeds, "settings": settings}
+    # Continuing with the same options returns the same seeds.
+    assert seed_plan.plan_seeds(tmp_path / "set", 5, 3, settings) == seeds
+    # Any other base seed, number of seeds or setting is a different set.
+    for base_seed, count, changed in [(6, 3, settings), (5, 4, settings), (5, 3, {})]:
+        with pytest.raises(SystemExit, match="different set"):
+            seed_plan.plan_seeds(tmp_path / "set", base_seed, count, changed)

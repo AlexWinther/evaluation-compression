@@ -284,6 +284,42 @@ derived from the pool size unless `--budget` or `--acquisition-batch-size` is
 given. The recipe asks once for `FINAL` before it writes anything and passes
 that confirmation to every run.
 
+##### Several seeds
+
+One suite describes one trained model under test. To see how much the results
+vary between models that the same training procedure produces, run the suite
+for several seeds:
+
+```bash
+just thesis-seeds-dev
+just thesis-seeds-final
+```
+
+By default each recipe derives 10 seeds from one base seed and runs the suite
+once per seed with 100 repetitions. Every seed trains its own model under test
+and surrogates, with checkpoints in `models/seeds-dev/seed-<seed>` and its own
+suite directory `reports/active-testing/thesis-seeds-dev/seed-<seed>` (or the
+`-final` directories). The seeds are written to `seeds.json` in the results
+directory before the first suite runs.
+
+- Only the first seed runs the oracle sweeps (`--oracle-seeds`, default 1).
+  Later seeds run the two real surrogate settings with `--skip-oracle-sweeps`.
+- The checkpoint of the model under test is selected by its loss on the tuning
+  split (`--checkpoint-metric validation_loss`), not by ROC AUC. The risk being
+  estimated is the cross-entropy loss, and selection by ROC AUC chose a different
+  epoch from seed to seed, some of them heavily overfitted.
+- Under the development protocol all seeds share one split of the training data
+  into the fitting and tuning splits (`--split-seed`, set to the base seed), so
+  the models differ only by initialisation and data order. The final protocol
+  has no random split.
+- Running the same command again continues the set and skips completed seeds.
+  A seed whose suite failed must have its `seed-<seed>` results directory
+  removed first. Pass `--base-seed` to choose the base seed of a new set.
+
+The options are `--seeds`, `--base-seed`, `--oracle-seeds`, `--repetitions`,
+`--checkpoint-metric`, `--checkpoint-dir`, `--reuse-trained-model` and
+`--results-dir`. Anything after `--` goes to every run.
+
 #### Methods and subgroup reporting
 
 AT benchmarking runs uniform, balanced/proportional stratified, Kossen,

@@ -51,7 +51,8 @@ experiment *args: requirements
 [arg("reuse_trained_model", long="reuse-trained-model", value="true")]
 [arg("seed", long)]
 [arg("results_dir", long="results-dir")]
-thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisition_batch_size="5" checkpoint_dir="models/final-dev" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments" *flags:
+[arg("skip_oracle_sweeps", long="skip-oracle-sweeps", value="true")]
+thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisition_batch_size="5" checkpoint_dir="models/final-dev" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments" skip_oracle_sweeps="false" *flags:
     just _thesis-experiments development "$@"
 
 # Run every thesis AT experiment on the held-out test split (final protocol, asks to confirm once)
@@ -63,13 +64,14 @@ thesis-experiments-dev repetitions="200" pool_size="500" budget="250" acquisitio
 [arg("reuse_trained_model", long="reuse-trained-model", value="true")]
 [arg("seed", long)]
 [arg("results_dir", long="results-dir")]
-thesis-experiments-final repetitions="200" pool_size="1000" budget="" acquisition_batch_size="" checkpoint_dir="models/final" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments-final" *flags:
+[arg("skip_oracle_sweeps", long="skip-oracle-sweeps", value="true")]
+thesis-experiments-final repetitions="200" pool_size="1000" budget="" acquisition_batch_size="" checkpoint_dir="models/final" reuse_trained_model="false" seed="" results_dir="reports/active-testing/thesis-experiments-final" skip_oracle_sweeps="false" *flags:
     just _thesis-experiments final "$@"
 
 # The suite shared by thesis-experiments-dev and thesis-experiments-final. The public recipes
 # pass their arguments through in this order. A nested `just` keeps an empty argument as an
 # empty positional and passes everything after `--` on unchanged as part of `flags`.
-_thesis-experiments protocol repetitions pool_size budget acquisition_batch_size checkpoint_dir reuse_trained_model seed results_dir *flags: requirements
+_thesis-experiments protocol repetitions pool_size budget acquisition_batch_size checkpoint_dir reuse_trained_model seed results_dir skip_oracle_sweeps *flags: requirements
     #!/usr/bin/env bash
     # Stop at the first failing run, so later runs never reuse a stale or missing model.
     set -euo pipefail
@@ -83,7 +85,8 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
     reuse_trained_model="$7"
     seed="$8"
     results_dir="$9"
-    shift 9
+    skip_oracle_sweeps="${10}"
+    shift 10
     # Anything after `--` on the command line, passed unchanged to every run. The
     # ${array[@]+...} form used below expands an empty array safely under set -u in
     # bash 3.2.
@@ -124,14 +127,19 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
     # ensemble. Then come the cheap surrogate and proxy, the oracle run (perfect surrogate
     # and proxy) and the noise <-> oracle sweep. The model-noisy oracle is not part of the
     # suite, since its sweep added no finding that the noisy oracle's sweep does not show.
+    # With --skip-oracle-sweeps only the two real surrogate settings run. The multi-seed
+    # recipes use this for every seed after the first ones, since the oracle sweeps
+    # describe the methods more than one trained model.
     settings=(
         "resnet_ensemble resnet_ensemble 0"
         "forest imagenet_probe 0"
-        "oracle oracle 0"
     )
-    for noise in "${noisy_oracle_levels[@]}"; do
-        settings+=("noisy_oracle noisy_oracle $noise")
-    done
+    if [[ "$skip_oracle_sweeps" != "true" ]]; then
+        settings+=("oracle oracle 0")
+        for noise in "${noisy_oracle_levels[@]}"; do
+            settings+=("noisy_oracle noisy_oracle $noise")
+        done
+    fi
 
     # One seed for both diseases. It fixes the protocol's data splits and evaluation
     # pools, the model under test, the surrogates and the benchmark repetitions, so
@@ -167,6 +175,7 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
         --argument "checkpoint_dir=$checkpoint_dir" \
         --argument "reuse_trained_model=$reuse_trained_model" \
         --argument "attributes=${attributes[*]}" \
+        --argument "skip_oracle_sweeps=$skip_oracle_sweeps" \
         "${disease_flags[@]}" "${setting_flags[@]}" \
         -- ${extra_flags[@]+"${extra_flags[@]}"}
 
@@ -228,6 +237,137 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
     just per-image-losses "$results_dir"
     echo "==> $recipe completed with per-image losses. Produce the tables and figures with:"
     echo "    just report-results \"$results_dir\""
+
+# Run the development thesis suite for several seeds, one suite directory per seed
+[arg("seeds", long)]
+[arg("base_seed", long="base-seed")]
+[arg("oracle_seeds", long="oracle-seeds")]
+[arg("repetitions", long)]
+[arg("checkpoint_metric", long="checkpoint-metric")]
+[arg("checkpoint_dir", long="checkpoint-dir")]
+[arg("reuse_trained_model", long="reuse-trained-model", value="true")]
+[arg("results_dir", long="results-dir")]
+thesis-seeds-dev seeds="10" base_seed="" oracle_seeds="1" repetitions="100" checkpoint_metric="validation_loss" checkpoint_dir="models/seeds-dev" reuse_trained_model="false" results_dir="reports/active-testing/thesis-seeds-dev" *flags:
+    just _thesis-seeds development "$@"
+
+# Run the final thesis suite for several seeds on the held-out test split (asks to confirm once)
+[arg("seeds", long)]
+[arg("base_seed", long="base-seed")]
+[arg("oracle_seeds", long="oracle-seeds")]
+[arg("repetitions", long)]
+[arg("checkpoint_metric", long="checkpoint-metric")]
+[arg("checkpoint_dir", long="checkpoint-dir")]
+[arg("reuse_trained_model", long="reuse-trained-model", value="true")]
+[arg("results_dir", long="results-dir")]
+thesis-seeds-final seeds="10" base_seed="" oracle_seeds="1" repetitions="100" checkpoint_metric="validation_loss" checkpoint_dir="models/seeds-final" reuse_trained_model="false" results_dir="reports/active-testing/thesis-seeds-final" *flags:
+    just _thesis-seeds final "$@"
+
+# The loop shared by thesis-seeds-dev and thesis-seeds-final. Each seed trains its own model
+# under test and surrogates and runs the thesis suite in `<results_dir>/seed-<seed>`, with
+# checkpoints in `<checkpoint_dir>/seed-<seed>`. The seeds are derived from one base seed
+# and written to `<results_dir>/seeds.json` first. Running the recipe again with the same
+# options continues the set: completed seeds are skipped.
+_thesis-seeds protocol seeds base_seed oracle_seeds repetitions checkpoint_metric checkpoint_dir reuse_trained_model results_dir *flags: requirements
+    #!/usr/bin/env bash
+    # Stop at the first failing suite, so a failure is seen instead of buried under later seeds.
+    set -euo pipefail
+
+    protocol="$1"
+    seeds="$2"
+    base_seed="$3"
+    oracle_seeds="$4"
+    repetitions="$5"
+    checkpoint_metric="$6"
+    checkpoint_dir="$7"
+    reuse_trained_model="$8"
+    results_dir="$9"
+    shift 9
+    # Anything after `--` on the command line, passed unchanged to every run of every seed.
+    extra_flags=("$@")
+
+    case "$protocol" in
+        development) recipe="thesis-experiments-dev" ;;
+        final) recipe="thesis-experiments-final" ;;
+        *) echo "Unknown protocol: $protocol" >&2; exit 2 ;;
+    esac
+
+    # Each final suite asks for confirmation on stdin. The user confirms once here, before
+    # anything is written, and every suite below receives the answer on its stdin.
+    suite_stdin=""
+    if [[ "$protocol" == "final" ]]; then
+        echo "==> thesis-seeds-final runs the thesis suite for $seeds seeds on the held-out FairVision test split."
+        echo "    Results on the test split must not be used to tune anything afterwards."
+        read -r -p "Type FINAL to confirm: " confirmation || confirmation=""
+        if [[ "$confirmation" != "FINAL" ]]; then
+            echo "==> thesis-seeds-final cancelled. Nothing was run or written."
+            exit 1
+        fi
+        suite_stdin="FINAL"
+    fi
+
+    # One base seed fixes every seed of the set. Without --base-seed a continued set reads
+    # it from seeds.json and a new set draws a random 32-bit one.
+    plan_path="$results_dir/seeds.json"
+    if [[ -z "$base_seed" ]]; then
+        if [[ -f "$plan_path" ]]; then
+            base_seed="$(uv run python -c 'import json, sys; print(json.load(open(sys.argv[1]))["base_seed"])' "$plan_path")"
+        else
+            base_seed="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+        fi
+    fi
+    echo "==> thesis-seeds base seed: $base_seed"
+
+    # Flags of every run. The checkpoint of the model under test is selected by
+    # `checkpoint_metric`. Under the development protocol the base seed also fixes the
+    # split of the training data into the fitting and tuning splits, so that the seeds
+    # share one split, as they do under the final protocol, which has no random split.
+    run_flags=(--checkpoint-metric "$checkpoint_metric")
+    if [[ "$protocol" == "development" ]]; then
+        run_flags+=(--split-seed "$base_seed")
+    fi
+    run_flags+=(${extra_flags[@]+"${extra_flags[@]}"})
+
+    # Write seeds.json, or check that a continued set was started with the same options.
+    seed_list=()
+    while IFS= read -r seed; do
+        seed_list+=("$seed")
+    done < <(uv run python -m active_testing_benchmark.experiments.seed_plan \
+        --results-dir "$results_dir" --base-seed "$base_seed" --count "$seeds" \
+        --setting "protocol=$protocol" --setting "repetitions=$repetitions" \
+        --setting "oracle_seeds=$oracle_seeds" --setting "run_flags=${run_flags[*]}")
+    if [[ "${#seed_list[@]}" -ne "$seeds" ]]; then
+        echo "==> Could not plan the $seeds seeds of $results_dir." >&2
+        exit 1
+    fi
+
+    index=0
+    for seed in "${seed_list[@]}"; do
+        index=$((index + 1))
+        suite_dir="$results_dir/seed-$seed"
+        if [[ -f "$suite_dir/invocation.json" ]] && grep -q '"completed": true' "$suite_dir/invocation.json"; then
+            echo "==> Seed $index of $seeds ($seed) is already completed. Skipping it."
+            continue
+        fi
+        if [[ -d "$suite_dir" ]]; then
+            echo "==> $suite_dir holds an incomplete suite. Remove it to run seed $seed again." >&2
+            exit 1
+        fi
+        echo "==> Seed $index of $seeds ($seed), started $(date '+%Y-%m-%d %H:%M:%S')"
+        options=(--repetitions "$repetitions" --results-dir "$suite_dir")
+        options+=(--checkpoint-dir "$checkpoint_dir/seed-$seed")
+        # A reused model keeps the seed it was trained with, so no seed is passed then.
+        if [[ "$reuse_trained_model" == "true" ]]; then
+            options+=(--reuse-trained-model)
+        else
+            options+=(--seed "$seed")
+        fi
+        # Only the first `oracle_seeds` seeds run the oracle sweeps.
+        if (( index > oracle_seeds )); then
+            options+=(--skip-oracle-sweeps)
+        fi
+        just "$recipe" "${options[@]}" -- "${run_flags[@]}" <<< "$suite_stdin"
+    done
+    echo "==> All $seeds seeds completed, finished $(date '+%Y-%m-%d %H:%M:%S'). Suites are in $results_dir"
 
 # Compare ResNet-18 and EfficientNet-B0 using the new training pipeline
 model-selection *args: requirements
