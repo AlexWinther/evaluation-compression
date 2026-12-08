@@ -506,6 +506,27 @@ def test_cli_forwards_attributes(monkeypatch, final, attributes):
     assert calls[0]["attributes"] == attributes
 
 
+def test_cli_forwards_the_split_seed_to_development_runs_only(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(
+        experiment, "run_dev_experiment", lambda **kwargs: calls.append(kwargs) or {}
+    )
+
+    monkeypatch.setattr("sys.argv", ["experiment", "--no-mlflow", "--split-seed", "7"])
+    experiment.main()
+    monkeypatch.setattr("sys.argv", ["experiment", "--no-mlflow"])
+    experiment.main()
+
+    assert calls[0]["split_seed"] == 7
+    assert "split_seed" not in calls[1]
+
+    monkeypatch.setattr("sys.argv", ["experiment", "--FINAL", "--split-seed", "7"])
+    with pytest.raises(SystemExit) as error:
+        experiment.main()
+    assert error.value.code == 2
+    assert "development runs only" in capsys.readouterr().err
+
+
 def test_cli_rejects_raw_age_as_protected_attribute(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["experiment", "--protected-attribute", "age"])
 

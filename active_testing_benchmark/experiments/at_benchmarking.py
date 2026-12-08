@@ -122,6 +122,7 @@ def _run_experiment(
     ase_refits: bool = True,
     protected_attribute: str | None = None,
     attributes: tuple[str, ...] | None = None,
+    split_seed: int | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
     pool_size: int | None = None,
@@ -273,6 +274,7 @@ def _run_experiment(
                 "disease": test.disease,
                 "training": asdict(config),
                 "seed": config.random_state,
+                "split_seed": split_seed,
                 "data_root": str(test.root_dir.parent),
                 "output_dir": str(output_dir),
                 "resolved_device": str(device),
@@ -331,6 +333,7 @@ def run_dev_experiment(
     ase_refits: bool = True,
     protected_attribute: str | None = None,
     attributes: tuple[str, ...] | None = None,
+    split_seed: int | None = None,
     surrogate_kind: str = "forest",
     proxy_kind: str = "resnet_ensemble",
     pool_size: int | None = None,
@@ -358,13 +361,18 @@ def run_dev_experiment(
         fairvision_data_root=data_root,
     )
 
-    # Create train and validation set for training
+    # Split the training data into the fitting split and the tuning split. By default the
+    # experiment seed draws the split, so every seed has its own. With `split_seed`, runs
+    # with different experiment seeds share one split. Their models then differ only by
+    # initialisation and data order, like under the final protocol, where the split is fixed.
+    if split_seed is None:
+        split_seed = config.random_state
     fit, holdout = next(
         split_dataset(
             train,
             train.labels,
             validation_fraction=config.validation_fraction,
-            random_state=config.random_state,
+            random_state=split_seed,
         )
     )
 
@@ -384,6 +392,7 @@ def run_dev_experiment(
         ase_refits=ase_refits,
         protected_attribute=protected_attribute,
         attributes=attributes,
+        split_seed=split_seed,
         surrogate_kind=surrogate_kind,
         proxy_kind=proxy_kind,
         oracle_noise=oracle_noise,
@@ -607,6 +616,17 @@ def main():
         ),
     )
     parser.add_argument(
+        "--split-seed",
+        type=int,
+        default=None,
+        help=(
+            "Seed of the development split of the training data into the fitting and tuning "
+            "splits (default: the experiment seed). Give the same value to runs with "
+            "different seeds to train their models on one shared split. Not for --FINAL, "
+            "which has no random split"
+        ),
+    )
+    parser.add_argument(
         "--checkpoint-metric",
         choices=CHECKPOINT_METRICS,
         default="roc_auc",
@@ -662,6 +682,8 @@ def main():
         parser.error("--budget must be positive")
     if args.pool_size is not None and args.budget is not None and args.budget > args.pool_size:
         parser.error("--budget cannot exceed --pool-size")
+    if args.FINAL and args.split_seed is not None:
+        parser.error("--split-seed applies to development runs only")
     if args.reuse_trained_model:
         # Fail before any prompt or data loading when the seed conflicts with the checkpoint.
         experiment_name = "AT_final" if args.FINAL else "AT_dev"
@@ -690,6 +712,8 @@ def main():
         if value is not None
     }
     runner = run_final_experiment if args.FINAL else run_dev_experiment
+    # Only the development protocol splits the training data, so only it takes a split seed.
+    protocol_options = {} if args.split_seed is None else {"split_seed": args.split_seed}
     results = runner(
         disease=args.disease,
         training_config=TrainingConfig(
@@ -713,6 +737,7 @@ def main():
         proxy_kind=args.proxy,
         oracle_noise=args.oracle_noise,
         **pool_design,
+        **protocol_options,
     )
     if not isinstance(results, pd.DataFrame):
         pprint(results)
