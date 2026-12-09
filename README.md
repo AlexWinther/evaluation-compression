@@ -566,6 +566,38 @@ that directory is missing:
 just report-results reports/active-testing/thesis-experiments --report-dir
 ```
 
+The same command works on a multi-seed set, the results directory of
+`just thesis-seeds-dev` or `just thesis-seeds-final`, which holds a `seeds.json`:
+
+```bash
+just report-results reports/active-testing/thesis-seeds-dev
+```
+
+It writes the same tables and figures into the `analysis` directory of the set,
+combined over the model seeds:
+
+- Every MSE ratio is the geometric mean of the per-seed ratios, so each trained
+  model counts equally.
+- Every interval and p-value comes from a two-level bootstrap. A replicate draws
+  model seeds with replacement and then, for each drawn seed, its repetitions
+  with replacement. The intervals therefore include the variation between models
+  that the same training procedure produces. With 10 seeds they tend to be
+  somewhat too narrow, as a bootstrap over few clusters is.
+- `per_seed_ratio_table` lists the ratio of every model seed on its own, with
+  the pooled ratio in the last row, and `per_seed_model_table` the selected
+  epoch, risk and AUC of each seed's model under test.
+- The subgroup label rule (more than 15 labels in at least 90% of the
+  repetitions) must hold for every model seed.
+- The rank tests rank the repetitions of all seeds together. Repetitions of one
+  seed share a model, so they are less independent than the tests assume.
+- In the surrogate-quality figure the oracle settings come from the seeds that
+  ran the oracle sweeps, and the real surrogates combine every seed. The
+  diagnostics are averaged over the seeds.
+- The loss distribution and the manual inspection panel describe one model.
+  They are written by running the command on one seed's own suite directory,
+  for example `reports/active-testing/thesis-seeds-dev/seed-<seed>`, which gives
+  that seed's full single-suite analysis.
+
 Reporting also reads the FairVision metadata CSV of each disease,
 `data/raw/fairvision/<disease>/metadata.csv`. Left of each subgroup panel, `N`
 and `pos.` are the expected numbers of images and of positives of each group in

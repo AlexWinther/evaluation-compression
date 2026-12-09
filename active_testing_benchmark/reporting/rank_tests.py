@@ -15,6 +15,7 @@ from active_testing_benchmark.reporting.statistics import (
     ALPHA,
     ASE,
     BASELINE,
+    MODEL_SEED,
     holm_adjust,
 )
 
@@ -56,7 +57,17 @@ def repetition_scores(errors: pd.DataFrame, methods: tuple[str, ...]) -> pd.Data
 def _scores_per_disease_and_tier(errors: pd.DataFrame, methods: tuple[str, ...]):
     """Yield the disease, surrogate tier and repetition scores of every disease and tier pair."""
     for (disease, tier), in_disease_tier in errors.groupby(["disease", "surrogate_tier"]):
-        yield disease, tier, repetition_scores(in_disease_tier, methods)
+        if MODEL_SEED not in in_disease_tier.columns:
+            yield disease, tier, repetition_scores(in_disease_tier, methods)
+            continue
+        # A multi-seed set: each model seed scores its repetitions against its own baseline
+        # RMSE, and the repetitions of every seed are then ranked together. Repetitions of one
+        # seed share a model, so they are less independent than the tests assume.
+        per_seed = [
+            repetition_scores(in_seed.drop(columns=MODEL_SEED), methods)
+            for _, in_seed in in_disease_tier.groupby(MODEL_SEED)
+        ]
+        yield disease, tier, pd.concat(per_seed, ignore_index=True)
 
 
 def friedman_test(errors: pd.DataFrame, methods: tuple[str, ...] = ALL_METHODS) -> pd.DataFrame:

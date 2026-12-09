@@ -1,5 +1,7 @@
 """Statistics of the thesis analysis: bootstrap intervals, p-values and the Holm adjustment."""
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
@@ -45,15 +47,117 @@ def holm_adjust(p_values: np.ndarray) -> np.ndarray:
     return adjusted
 
 
+# Column that names the model seed of a repetition in the analysis of a multi-seed set
+# (`reporting.seed_set`). Each model seed has its own trained model under test and
+# surrogates. A table without this column describes one experiment suite, so one model.
+MODEL_SEED = "model_seed"
+
+
+def repetition_index(table: pd.DataFrame) -> list[str]:
+    """The columns that identify one repetition: its number, and its model seed when given."""
+    return [MODEL_SEED, "repetition"] if MODEL_SEED in table.columns else ["repetition"]
+
+
 def repetition_matrix(errors: pd.DataFrame) -> pd.DataFrame:
     """Squared errors of one disease and tier as repetitions by (method, budget).
 
     Only repetitions with a value for every method and budget are kept, so every bootstrap
-    replicate compares the methods on the same repetitions.
+    replicate compares the methods on the same repetitions. With a `MODEL_SEED` column the
+    rows are indexed by model seed and repetition.
     """
     return errors.pivot_table(
-        index="repetition", columns=["method", "budget"], values="squared_error"
+        index=repetition_index(errors), columns=["method", "budget"], values="squared_error"
     ).dropna()
+
+
+@dataclass(frozen=True)
+class SeedBootstrap:
+    """The draws of a two-level bootstrap: over model seeds, then over their repetitions.
+
+    A replicate first draws as many model seeds as there are, with replacement. Each drawn
+    seed then draws its own repetitions with replacement (multinomial weights). The
+    replicates therefore vary both with the trained model and with the repetitions of the
+    benchmark, so an interval from them covers the variation between models that the same
+    training procedure produces (Davison and Hinkley, 1997, Sec. 3.8).
+
+    `drawn_seeds[k]` holds, for every replicate, the position of the seed drawn in draw `k`.
+    `weights[k][s]` holds the repetition weights of the replicates whose draw `k` is seed
+    `s`, in replicate order, one row per such replicate.
+    """
+
+    drawn_seeds: tuple[np.ndarray, ...]
+    weights: tuple[tuple[np.ndarray, ...], ...]
+
+
+def draw_seed_bootstrap(
+    repetitions_per_seed: list[int], rng: np.random.Generator, n_boot: int
+) -> SeedBootstrap:
+    """Draw `n_boot` two-level bootstrap replicates for seeds with the given repetitions."""
+    n_seeds = len(repetitions_per_seed)
+    drawn_seeds, weights = [], []
+    for _ in range(n_seeds):
+        drawn = rng.integers(n_seeds, size=n_boot)
+        drawn_seeds.append(drawn)
+        weights.append(
+            tuple(
+                rng.multinomial(
+                    n_reps, np.full(n_reps, 1 / n_reps), size=int(np.sum(drawn == position))
+                )
+                / n_reps
+                for position, n_reps in enumerate(repetitions_per_seed)
+            )
+        )
+    return SeedBootstrap(tuple(drawn_seeds), tuple(weights))
+
+
+def seed_log_means(
+    values: list[np.ndarray], counted: list[np.ndarray] | None = None
+) -> np.ndarray:
+    """Mean over model seeds of the log of each seed's mean over repetitions, per column.
+
+    `values` holds one array per model seed, repetitions by columns. For squared errors this
+    is the mean over seeds of the log MSE, and the difference of two methods is then the log
+    of the geometric mean of the per-seed MSE ratios, in which every model counts equally.
+    With `counted` (same shapes, boolean), each seed's mean is taken over its counted
+    repetitions only.
+    """
+    if counted is None:
+        return np.mean([np.log(seed_values.mean(axis=0)) for seed_values in values], axis=0)
+    return np.mean(
+        [
+            np.log(np.where(seed_counted, seed_values, 0.0).sum(axis=0) / seed_counted.sum(axis=0))
+            for seed_values, seed_counted in zip(values, counted)
+        ],
+        axis=0,
+    )
+
+
+def seed_bootstrap_log_means(
+    draws: SeedBootstrap, values: list[np.ndarray], counted: list[np.ndarray] | None = None
+) -> np.ndarray:
+    """`seed_log_means` in every replicate of `draws`, replicates by columns."""
+    n_boot, n_columns = len(draws.drawn_seeds[0]), values[0].shape[1]
+    total = np.zeros((n_boot, n_columns))
+    for drawn, draw_weights in zip(draws.drawn_seeds, draws.weights):
+        for position, seed_weights in enumerate(draw_weights):
+            replicates = np.flatnonzero(drawn == position)
+            if counted is None:
+                means = seed_weights @ values[position]
+            else:
+                # A repetition that does not count may hold no estimate (NaN), so it is
+                # zeroed instead of multiplied by a zero weight.
+                kept = counted[position]
+                means = (seed_weights @ np.where(kept, values[position], 0.0)) / (
+                    seed_weights @ kept.astype(float)
+                )
+            total[replicates] += np.log(means)
+    return total / len(draws.drawn_seeds)
+
+
+def rows_per_seed(index: pd.MultiIndex) -> list[np.ndarray]:
+    """Row positions of each model seed in an index with a `MODEL_SEED` level, seeds sorted."""
+    seeds = index.get_level_values(MODEL_SEED).to_numpy()
+    return [np.flatnonzero(seeds == seed) for seed in np.unique(seeds)]
 
 
 def bootstrap_log_mse(
@@ -64,7 +168,19 @@ def bootstrap_log_mse(
     A replicate draws multinomial weights over the repetitions, which is the same as
     resampling whole repetitions with replacement. Returns the estimate (one value per
     column of `matrix`) and the replicates (`n_boot` rows with the same columns).
+
+    When `matrix` is indexed by model seed and repetition (a multi-seed set), the estimate
+    is the mean over the seeds of each seed's log MSE (`seed_log_means`) and the replicates
+    come from the two-level bootstrap of `SeedBootstrap`. Every summary built on this
+    function then reports the geometric mean of the per-seed MSE ratios, with intervals and
+    p-values that include the variation between models.
     """
+    if MODEL_SEED in matrix.index.names:
+        values = [matrix.to_numpy()[rows] for rows in rows_per_seed(matrix.index)]
+        draws = draw_seed_bootstrap([len(seed_values) for seed_values in values], rng, n_boot)
+        estimate = pd.Series(seed_log_means(values), index=matrix.columns)
+        replicates = pd.DataFrame(seed_bootstrap_log_means(draws, values), columns=matrix.columns)
+        return estimate, replicates
     n_reps = len(matrix)
     weights = rng.multinomial(n_reps, np.full(n_reps, 1 / n_reps), size=n_boot) / n_reps
     estimate = np.log(matrix.mean())
@@ -464,13 +580,17 @@ def _subgroup_error_matrix(curves: pd.DataFrame, method: str, group: str | None)
     suffix = "" if group is None else f" {group}"
     rows = curves[curves["method"] == method]
     error = rows["risk" + suffix] - rows["reference_risk" + suffix]
-    return rows.assign(error=error).pivot(index="repetition", columns="n_labels", values="error")
+    return rows.assign(error=error).pivot(
+        index=repetition_index(curves), columns="n_labels", values="error"
+    )
 
 
 def _subgroup_label_matrix(curves: pd.DataFrame, method: str, group: str) -> pd.DataFrame:
     """Labels acquired inside one reporting group, repetitions by budget."""
     rows = curves[curves["method"] == method]
-    return rows.pivot(index="repetition", columns="n_labels", values=f"n_labels_{group}")
+    return rows.pivot(
+        index=repetition_index(curves), columns="n_labels", values=f"n_labels_{group}"
+    )
 
 
 def _compared_log_mse(errors: np.ndarray, counted: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -481,6 +601,52 @@ def _compared_log_mse(errors: np.ndarray, counted: np.ndarray, weights: np.ndarr
     """
     squared = np.where(counted, errors**2, 0.0)
     return np.log((weights @ squared) / (weights @ counted))
+
+
+@dataclass(frozen=True)
+class _RepetitionResampling:
+    """The bootstrap draws that one disease of the subgroup summary shares.
+
+    `seed_rows` holds the row positions of each model seed in the repetition matrices. One
+    suite is a single group with every row, resampled with `weights` (replicates by
+    repetitions). A multi-seed set has one group per model seed and uses the two-level
+    `draws` instead.
+    """
+
+    seed_rows: list[np.ndarray]
+    weights: np.ndarray | None
+    draws: SeedBootstrap | None
+
+    def _per_seed(self, matrix: np.ndarray) -> list[np.ndarray]:
+        return [matrix[rows] for rows in self.seed_rows]
+
+    def log_mse(self, errors: np.ndarray, counted: np.ndarray) -> np.ndarray:
+        """Log MSE per budget over the counted repetitions (see `_compared_log_mse`)."""
+        if self.draws is None:
+            n_reps = len(errors)
+            return _compared_log_mse(errors, counted, np.full((1, n_reps), 1 / n_reps))
+        return seed_log_means(self._per_seed(errors**2), self._per_seed(counted))
+
+    def log_mse_replicates(self, errors: np.ndarray, counted: np.ndarray) -> np.ndarray:
+        """`log_mse` in every bootstrap replicate, replicates by budgets."""
+        if self.draws is None:
+            return _compared_log_mse(errors, counted, self.weights)
+        return seed_bootstrap_log_means(
+            self.draws, self._per_seed(errors**2), self._per_seed(counted)
+        )
+
+
+def _draw_repetition_resampling(
+    repetitions: pd.Index, rng: np.random.Generator, n_boot: int
+) -> _RepetitionResampling:
+    """Draw the bootstrap of the repetitions in `repetitions`, two-level with model seeds."""
+    n_reps = len(repetitions)
+    if MODEL_SEED in repetitions.names:
+        seed_rows = rows_per_seed(repetitions)
+        draws = draw_seed_bootstrap([len(rows) for rows in seed_rows], rng, n_boot)
+        return _RepetitionResampling(seed_rows, None, draws)
+    weights = rng.multinomial(n_reps, np.full(n_reps, 1 / n_reps), size=n_boot) / n_reps
+    return _RepetitionResampling([np.arange(n_reps)], weights, None)
 
 
 def is_left_out(summary: pd.DataFrame) -> pd.Series:
@@ -533,6 +699,12 @@ def subgroup_ratio_summary(
     `surrogate_tier`, `attribute`, `group`, `pool_n` (mean group size in a pool),
     `first_n_labels` and `n_budgets` (the budgets compared), `geo_mean_ratio`, `lo`, `hi`,
     `p` and `p_holm`.
+
+    With a `MODEL_SEED` column (a multi-seed set) the ratio is the geometric mean of the
+    per-seed ratios and the replicates come from the two-level bootstrap of `SeedBootstrap`,
+    as in `bootstrap_log_mse`. The label rule then holds per model: a group is compared at a
+    budget only when it counts in at least `label_coverage` of the repetitions of every
+    model seed, so that every model contributes to every compared budget.
     """
     rng = np.random.default_rng(seed)
     rows = []
@@ -540,8 +712,9 @@ def subgroup_ratio_summary(
         by_tier = {
             tier: in_disease[in_disease["surrogate_tier"] == tier] for tier in SUBGROUP_TIERS
         }
-        n_reps = in_disease["repetition"].nunique()
-        weights = rng.multinomial(n_reps, np.full(n_reps, 1 / n_reps), size=n_boot) / n_reps
+        repetitions = _subgroup_error_matrix(by_tier[SUBGROUP_TIERS[0]], BASELINE, None).index
+        resampling = _draw_repetition_resampling(repetitions, rng, n_boot)
+        seed_rows = resampling.seed_rows
         groups = [
             column.removeprefix("reference_risk ")
             for column in in_disease.columns
@@ -580,7 +753,12 @@ def subgroup_ratio_summary(
                     ],
                     axis=0,
                 )
-            compared = counted.mean(axis=0) >= label_coverage
+            # The share of counted repetitions per budget, for one suite or for every model
+            # seed. The smallest share decides, so the rule holds for each model.
+            compared = (
+                np.min([counted[rows_].mean(axis=0) for rows_ in seed_rows], axis=0)
+                >= label_coverage
+            )
             if not compared.any():
                 # Left out at every budget: a row per tier records the exclusion, with no
                 # estimates, so it joins neither the Holm family nor the across-group mean.
@@ -592,16 +770,15 @@ def subgroup_ratio_summary(
             counted = counted[:, compared]
             errors = {key: error[:, compared] for key, error in errors.items()}
 
-            equal_weights = np.full((1, n_reps), 1 / n_reps)
             for tier in SUBGROUP_TIERS:
                 method_errors, baseline_errors = errors[(tier, method)], errors[(tier, BASELINE)]
                 estimate = (
-                    _compared_log_mse(method_errors, counted, equal_weights)
-                    - _compared_log_mse(baseline_errors, counted, equal_weights)
+                    resampling.log_mse(method_errors, counted)
+                    - resampling.log_mse(baseline_errors, counted)
                 ).mean()
                 replicates = (
-                    _compared_log_mse(method_errors, counted, weights)
-                    - _compared_log_mse(baseline_errors, counted, weights)
+                    resampling.log_mse_replicates(method_errors, counted)
+                    - resampling.log_mse_replicates(baseline_errors, counted)
                 ).mean(axis=1)
                 if group is not None:
                     group_estimates[tier].append(estimate)

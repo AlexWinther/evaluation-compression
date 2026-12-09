@@ -12,6 +12,7 @@ import pandas as pd
 from PIL import Image
 import pytest
 
+from active_testing_benchmark.experiments.seed_plan import plan_seeds, seed_directory_name
 from active_testing_benchmark.experiments.suite_invocation import complete_suite, start_suite
 from active_testing_benchmark.reporting import (
     figures,
@@ -19,6 +20,7 @@ from active_testing_benchmark.reporting import (
     loss_distribution,
     pool_counts,
     rank_tests,
+    seed_set,
     statistics,
     tables,
 )
@@ -1717,3 +1719,222 @@ def test_report_skips_the_inspection_panel_when_its_images_are_missing(suite_dir
     assert "12 of the 12 images of the manual inspection panel are missing" in (
         capsys.readouterr().out
     )
+
+
+def two_seed_errors(kossen_scale_by_seed):
+    """`estimation_errors` of several model seeds, stacked with a model seed column.
+
+    Each seed has its own Kossen scale in both tiers, so its geometric-mean MSE ratio is that
+    scale in every bootstrap replicate, and only the draw of the seeds varies.
+    """
+    return pd.concat(
+        [
+            estimation_errors(
+                {"cheap": 1.0, "expensive": 1.0}, {"cheap": scale, "expensive": scale}
+            ).assign(**{statistics.MODEL_SEED: model_seed})
+            for model_seed, scale in kossen_scale_by_seed.items()
+        ],
+        ignore_index=True,
+    )
+
+
+def test_summary_over_model_seeds_is_the_geometric_mean_of_the_per_seed_ratios():
+    errors = two_seed_errors({7: 0.5, 9: 0.8})
+
+    summary = statistics.geo_mean_ratio_summary(errors, n_boot=400, seed=0)
+
+    kossen = summary[summary["method"] == "KossenActiveTesting"]
+    # Every model counts equally: sqrt(0.5 * 0.8), over the five repetitions of both seeds.
+    assert kossen["geo_mean_ratio"].to_numpy() == pytest.approx(np.sqrt(0.4))
+    assert set(kossen["n_reps"]) == {10}
+    # A replicate draws two seeds: both the first (0.5), both the second (0.8) or one of
+    # each. The repetitions within a seed do not move its ratio, so the interval spans
+    # exactly the two models, which is the variation between them.
+    assert kossen["lo"].to_numpy() == pytest.approx(0.5)
+    assert kossen["hi"].to_numpy() == pytest.approx(0.8)
+    # Each seed on its own has no spread at all, as in a single suite.
+    per_seed = seed_set.per_seed_ratio_summary(errors, n_boot=50, seed=0)
+    per_seed = per_seed[per_seed["method"] == "KossenActiveTesting"].set_index(
+        [statistics.MODEL_SEED, "surrogate_tier"]
+    )
+    assert per_seed.loc[(7, "cheap"), "geo_mean_ratio"] == pytest.approx(0.5)
+    assert per_seed.loc[(9, "expensive"), ["lo", "hi"]].to_numpy() == pytest.approx(0.8)
+    assert "p_holm" not in per_seed.columns
+
+
+def test_one_model_seed_gives_the_ratio_and_interval_of_its_suite():
+    errors = estimation_errors({"cheap": 1.0, "expensive": 1.0}, {"cheap": 0.5, "expensive": 2.0})
+    with_seed = errors.assign(**{statistics.MODEL_SEED: 7})
+
+    suite_summary = statistics.geo_mean_ratio_summary(errors, n_boot=50, seed=0)
+    seed_summary = statistics.geo_mean_ratio_summary(with_seed, n_boot=50, seed=0)
+
+    columns = ["geo_mean_ratio", "lo", "hi"]
+    assert seed_summary[columns].to_numpy() == pytest.approx(suite_summary[columns].to_numpy())
+
+
+def test_subgroup_summary_over_model_seeds_applies_the_label_rule_to_every_seed():
+    curves = pd.concat(
+        [
+            subgroup_curves(kossen_scale=0.5).assign(**{statistics.MODEL_SEED: 7}),
+            subgroup_curves(kossen_scale=0.8).assign(**{statistics.MODEL_SEED: 9}),
+        ],
+        ignore_index=True,
+    )
+
+    summary = statistics.subgroup_ratio_summary(curves, "KossenActiveTesting", n_boot=200, seed=0)
+
+    rows = summary.set_index(["surrogate_tier", "group"])
+    # The MSE ratios of the two models are 0.25 and 0.64, with a geometric mean of 0.4.
+    for group in (statistics.OVERALL_GROUP, "gender=female", "race=black"):
+        assert rows.loc[("cheap", group), "geo_mean_ratio"] == pytest.approx(0.4)
+        assert rows.loc[("cheap", group), "lo"] == pytest.approx(0.25)
+        assert rows.loc[("cheap", group), "hi"] == pytest.approx(0.64)
+
+    # Women of the second model never have more than 15 labels. The rule holds per model, so
+    # the group is left out, although it still counts in half of all repetitions.
+    second_model = curves[statistics.MODEL_SEED] == 9
+    curves.loc[second_model, "n_labels_gender=female"] = 15
+    summary = statistics.subgroup_ratio_summary(curves, "KossenActiveTesting", n_boot=50, seed=0)
+    female = summary[summary["group"] == "gender=female"]
+    assert set(female["n_budgets"]) == {0}
+    assert female["geo_mean_ratio"].isna().all()
+
+
+def test_rank_tests_over_model_seeds_rank_the_repetitions_of_every_seed_together():
+    errors = pd.concat(
+        [gate_errors().assign(**{statistics.MODEL_SEED: model_seed}) for model_seed in (7, 9)],
+        ignore_index=True,
+    )
+
+    friedman, wilcoxon = rank_tests.gated_rank_tests(errors)
+
+    friedman = friedman.set_index("disease")
+    # Twenty repetitions in a fixed order of five methods: chi2 = n (k - 1) = 80.
+    assert friedman.loc["dr", "n_reps"] == 20
+    assert friedman.loc["dr", "chi2"] == pytest.approx(80.0)
+    assert set(wilcoxon["disease"]) == {"dr"}
+
+
+# Model seeds of the synthetic multi-seed set, as `plan_seeds` derives them from this base.
+SET_BASE_SEED = 5
+
+
+def write_seed_set(directory, n_seeds=2, oracle_seeds=1):
+    """Write a multi-seed set as `just thesis-seeds-dev` does, with tiny benchmark runs.
+
+    Every seed has a completed strict suite in `seed-<seed>`. Only the first `oracle_seeds`
+    seeds run the oracle settings of `SUITE_SETTINGS`. Each run records the model under test
+    that `seed_set.model_table` reads. Returns the model seeds.
+    """
+    seeds = plan_seeds(directory, SET_BASE_SEED, n_seeds, {"protocol": "development"})
+    for position, model_seed in enumerate(seeds):
+        suite_directory = directory / seed_directory_name(model_seed)
+        settings = SUITE_SETTINGS if position < oracle_seeds else SUITE_SETTINGS[:2]
+        start_suite(
+            results_dir=suite_directory,
+            seed=model_seed,
+            git_commit="abc123",
+            protocol="development",
+            arguments={"repetitions": "4"},
+            extra_flags=[],
+            diseases=list(SEEDS),
+            settings=[
+                {"surrogate_kind": surrogate, "proxy_kind": proxy, "oracle_noise": noise}
+                for surrogate, proxy, noise in settings
+            ],
+        )
+        for disease in SEEDS:
+            for surrogate_kind, proxy_kind, oracle_noise in settings:
+                stem = write_benchmark_run(
+                    suite_directory, disease, surrogate_kind, proxy_kind, oracle_noise,
+                    seed=model_seed,
+                )  # fmt: skip
+                metadata_path = stem.with_name(stem.name + ".json")
+                metadata = json.loads(metadata_path.read_text())
+                metadata["selected_epochs"] = position + 1
+                metadata["reference_metrics"] = {"loss": 0.25, "auc": 0.8, "subgroups": {}}
+                metadata["configuration"]["training"] = {"checkpoint_metric": "validation_loss"}
+                metadata_path.write_text(json.dumps(metadata))
+        complete_suite(suite_directory)
+    # The suites share one FairVision metadata directory, next to the set's suites.
+    for disease in SEEDS:
+        write_fairvision_metadata(directory / "fairvision", disease)
+    return seeds
+
+
+def seed_set_report(directory, *arguments):
+    main([str(directory), "--fairvision-root", str(directory / "fairvision"), *arguments])
+
+
+def test_report_on_a_multi_seed_set_combines_the_seeds_and_lists_each_one(tmp_path, capsys):
+    directory = tmp_path / "set"
+    seeds = write_seed_set(directory)
+
+    seed_set_report(directory, "--n-boot", "50", "--seed", "1")
+
+    analysis = directory / "analysis"
+    ratio_table = pd.read_csv(analysis / "ratio_table.csv")
+    # Four repetitions of each of the two seeds enter every combined comparison.
+    assert set(ratio_table["n_reps"]) == {8}
+    per_seed = pd.read_csv(analysis / "per_seed_ratio_table.csv")
+    assert list(per_seed[statistics.MODEL_SEED].unique()) == seeds
+    assert set(per_seed["n_reps"]) == {4}
+    # The combined ratio is the geometric mean of the two per-seed ratios.
+    keys = ["disease", "surrogate_tier", "method"]
+    expected = np.exp(np.log(per_seed.set_index(keys)["geo_mean_ratio"]).groupby(keys).mean())
+    combined = ratio_table.set_index(keys)["geo_mean_ratio"]
+    assert combined.to_numpy() == pytest.approx(expected.reindex(combined.index).to_numpy())
+    latex = (analysis / "per_seed_ratio_table.tex").read_text()
+    assert latex.count("\n1 & ") == 1 and "Pooled & " in latex
+
+    models = pd.read_csv(analysis / "per_seed_model_table.csv")
+    assert len(models) == len(seeds) * len(SEEDS)
+    assert set(models["selected_epoch"]) == {1, 2}
+    assert set(models["checkpoint_metric"]) == {"validation_loss"}
+    assert "1 & 1 & 0.250 & 0.800" in (analysis / "per_seed_model_table.tex").read_text()
+
+    # The oracle settings come from the one seed that ran them and the real ones from both.
+    quality = pd.read_csv(analysis / "surrogate_quality.csv")
+    n_reps = quality.groupby("surrogate_kind")["n_reps"].first()
+    assert n_reps["oracle"] == 4 and n_reps["resnet_ensemble"] == 8
+    assert quality["kossen_predicted_variance_ratio"].notna().all()
+    for name in ("ratio_intervals.pdf", "subgroup_ratio_summary_kossen.csv", "allocation_table.tex"):
+        assert (analysis / name).exists()
+    # Outputs that describe one model are left to the report of a seed's own suite.
+    assert not (analysis / "loss_distribution.pdf").exists()
+    provenance = json.loads((analysis / "provenance.json").read_text())
+    assert provenance["model_seeds"] == seeds
+    assert provenance["oracle_seeds"] == seeds[:1]
+    assert provenance["seed"] == SET_BASE_SEED
+    assert "2 model seeds, oracle sweeps on 1 of them" in capsys.readouterr().out
+
+
+def test_mean_surrogate_diagnostics_average_the_variance_gain_geometrically(tmp_path):
+    directory = tmp_path / "set"
+    write_seed_set(directory)
+    seeds = seed_set.load_seed_set(directory)
+
+    means = seed_set.mean_surrogate_diagnostics(seeds).set_index(statistics.RUN_KEYS)
+
+    key = ("dr", "resnet_ensemble", "resnet_ensemble", 0.0)
+    per_seed = [
+        run.metadata["surrogate_diagnostics"]
+        for suite in seeds.suites
+        for run in suite.tier_runs()
+        if run.setting.disease == "dr" and run.setting.surrogate_kind == "resnet_ensemble"
+    ]
+    gains = [diagnostics["kossen_variance_gain"] for diagnostics in per_seed]
+    correlations = [diagnostics["ppat_proxy_correlation"] for diagnostics in per_seed]
+    assert means.loc[key, "kossen_variance_gain"] == pytest.approx(np.sqrt(gains[0] * gains[1]))
+    assert means.loc[key, "ppat_proxy_correlation"] == pytest.approx(np.mean(correlations))
+
+
+def test_multi_seed_set_fails_when_a_seed_has_no_suite_and_names_it(tmp_path):
+    directory = tmp_path / "set"
+    seeds = write_seed_set(directory)
+    shutil.rmtree(directory / seed_directory_name(seeds[1]))
+
+    with pytest.raises(SystemExit, match=f"Seed {seeds[1]} .* has no suite directory"):
+        seed_set_report(directory, "--n-boot", "50")
+    assert not (directory / "analysis").exists()
