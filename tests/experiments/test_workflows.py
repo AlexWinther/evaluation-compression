@@ -885,3 +885,231 @@ def test_per_image_losses_records_each_image_with_its_label_probabilities_and_lo
     assert table["probability_1"].iloc[2] == pytest.approx(1 / (1 + np.exp(3)))
     assert table["loss"].iloc[2] == pytest.approx(np.log(1 + np.exp(3)))
     assert table["loss"].iloc[1] == pytest.approx(np.log(1 + np.exp(-1)))
+
+
+class ReplaySource:
+    """Forty two-feature images, a quarter of them positive, with a gender and race each.
+
+    The model under test is the identity, so an image's features are its logits.
+    """
+
+    sample_ids = [f"{index:05d}" for index in range(40)]
+
+    def __len__(self):
+        return 40
+
+    def __getitem__(self, index):
+        return {
+            "image": torch.tensor([(index % 7) / 3, (index % 5) / 2 - 1]),
+            "label": int(index % 4 == 0),
+            "subgroups": {
+                "gender": "female" if index % 2 else "male",
+                "race": ("asian", "black", "white")[index % 3],
+            },
+        }
+
+
+def replay_auxiliary():
+    """A two-member ensemble as surrogate and its mean as proxy, as in the expensive tier."""
+    from active_testing_benchmark.active_testing.surrogate import MeanProbabilityEnsemble
+    from active_testing_benchmark.modeling.train import AuxiliaryModels
+
+    torch.manual_seed(0)
+    members = (nn.Linear(2, 2), nn.Linear(2, 2))
+    return AuxiliaryModels(
+        surrogates=members,
+        proxy=MeanProbabilityEnsemble(members),
+        seeds=(1, 2),
+        surrogate_kind="resnet_ensemble",
+        proxy_kind="resnet_ensemble",
+    )
+
+
+def saved_run_and_replay(tmp_path, extra_seeds=0):
+    """Run a small benchmark, save its curves as the experiment does, and replay it."""
+    from active_testing_benchmark.active_testing.runner import prepare_evaluation_pool
+    from active_testing_benchmark.experiments.replay_acquisitions import (
+        ReplayDesign,
+        replay_run,
+    )
+
+    design = ReplayDesign(
+        seed=5,
+        repetitions=3,
+        pool_size=20,
+        budget=8,
+        batch_size=2,
+        protected_columns=("gender", "race"),
+    )
+    model, auxiliary = nn.Identity(), replay_auxiliary()
+    curves = benchmark.run_benchmark(
+        model=model,
+        dataset=ReplaySource(),
+        auxiliary=auxiliary,
+        num_classes=2,
+        device="cpu",
+        seed=design.seed,
+        repetitions=design.repetitions,
+        budget=design.budget,
+        protected_columns=design.protected_columns,
+        pool_size=design.pool_size,
+        acquisition_batch_size=design.batch_size,
+    )
+    curves.to_csv(tmp_path / "run.csv", index=False)
+    saved = pd.read_csv(tmp_path / "run.csv", float_precision="round_trip")
+    source = prepare_evaluation_pool(ReplaySource(), "cpu", list(design.protected_columns))
+    tables = replay_run(
+        source,
+        model,
+        auxiliary,
+        design,
+        "cpu",
+        num_classes=2,
+        sample_ids=ReplaySource.sample_ids,
+        extra_seeds=extra_seeds,
+    )
+    return saved, tables
+
+
+def test_replay_reproduces_the_saved_curves_and_logs_every_acquisition(tmp_path):
+    from active_testing_benchmark.experiments.replay_acquisitions import (
+        check_against_saved_curves,
+    )
+
+    saved, tables = saved_run_and_replay(tmp_path)
+
+    # Two methods, three repetitions and four steps of two labels, all equal to the run.
+    assert check_against_saved_curves(tables.curves, saved) == 2 * 3 * 4
+    acquisitions, pools = tables.acquisitions, tables.pools
+    assert set(acquisitions["method"]) == {
+        "KossenActiveTesting",
+        "PredictionPoweredActiveTesting",
+    }
+    for _, trajectory in acquisitions.groupby(["method", "repetition"]):
+        assert list(trajectory["order"]) == list(range(1, 9))
+        assert list(trajectory["step"]) == [1, 1, 2, 2, 3, 3, 4, 4]
+        assert trajectory["pool_position"].is_unique
+        assert set(trajectory["method_seed"]) == {5 + trajectory["repetition"].iloc[0] - 1}
+    # Each repetition's pool is the one the benchmark drew, image for image.
+    labels = np.array([int(index % 4 == 0) for index in range(40)])
+    for repetition, pool in pools.groupby("repetition"):
+        positions = benchmark.class_stratified_positions(
+            labels, 20, benchmark.pool_rng(5, repetition - 1)
+        )
+        assert list(pool["source_position"]) == list(positions)
+        assert list(pool["sample_id"]) == [f"{position:05d}" for position in positions]
+        for column in ("first_proposal_kossen", "first_proposal_ppat"):
+            assert pool[column].sum() == pytest.approx(1.0)
+            # The exploration floor of 0.2 keeps every image at 0.2 / 20 or more.
+            assert pool[column].min() >= 0.2 / 20 - 1e-12
+    # An acquired image's loss is its true loss in the pool table.
+    merged = acquisitions.merge(pools, on=["repetition", "pool_position"], validate="m:1")
+    assert (merged["source_position_x"] == merged["source_position_y"]).all()
+    np.testing.assert_allclose(merged["loss_x"], merged["loss_y"], rtol=1e-6)
+    # The expected loss averages the members' probabilities and scores the model's loss.
+    images = torch.stack([ReplaySource()[index]["image"] for index in range(40)])
+    members = replay_auxiliary().surrogates
+    with torch.inference_mode():
+        surrogate = torch.stack([m(images).softmax(-1) for m in members]).mean(0).double()
+        model_loss = -images.double().log_softmax(-1)
+    expected = (surrogate * model_loss).sum(-1).numpy()
+    first_pool = pools[pools["repetition"] == 1]
+    np.testing.assert_allclose(
+        first_pool["surrogate_expected_loss"], expected[first_pool["source_position"]], rtol=1e-5
+    )
+    # The model's float32 losses agree with the double-precision reference to float precision.
+    true_loss = model_loss.numpy()[np.arange(40), labels]
+    np.testing.assert_allclose(
+        first_pool["loss"], true_loss[first_pool["source_position"]], rtol=1e-6
+    )
+
+
+def test_replay_extra_seeds_draw_new_trajectories_on_the_same_pools(tmp_path):
+    from active_testing_benchmark.experiments.replay_acquisitions import (
+        EXTRA_SEED_STRIDE,
+        check_against_saved_curves,
+    )
+
+    saved, tables = saved_run_and_replay(tmp_path, extra_seeds=2)
+
+    # Only the run's own trajectories (replay 0) are checked against the saved curves.
+    assert check_against_saved_curves(tables.curves, saved) == 2 * 3 * 4
+    acquisitions = tables.acquisitions
+    assert sorted(set(acquisitions["replay"])) == [0, 1, 2]
+    assert len(tables.pools) == 3 * 20
+    extra = acquisitions[(acquisitions["replay"] == 2) & (acquisitions["repetition"] == 3)]
+    assert set(extra["method_seed"]) == {5 + 2 * EXTRA_SEED_STRIDE + 2}
+    orders = acquisitions.groupby(["method", "repetition", "replay"])["pool_position"].apply(tuple)
+    assert any(
+        orders[method, repetition, 0] != orders[method, repetition, 1]
+        for method, repetition, _ in orders.index
+    )
+
+
+def test_replay_check_fails_loudly_when_the_saved_run_differs(tmp_path):
+    from active_testing_benchmark.experiments.replay_acquisitions import (
+        ReplayMismatchError,
+        check_against_saved_curves,
+    )
+
+    saved, tables = saved_run_and_replay(tmp_path)
+    kossen = saved.index[saved["method"] == "KossenActiveTesting"][3]
+
+    nudged = saved.copy()
+    nudged.loc[kossen, "risk"] = np.nextafter(nudged.loc[kossen, "risk"], np.inf)
+    with pytest.raises(ReplayMismatchError, match="1 of 24 replayed risk values differ"):
+        check_against_saved_curves(tables.curves, nudged)
+    with pytest.raises(ReplayMismatchError, match="only in the replay"):
+        check_against_saved_curves(tables.curves, saved.drop(index=kossen))
+    other_pool = saved.copy()
+    other_pool.loc[kossen, "reference_risk"] += 0.1
+    with pytest.raises(ReplayMismatchError, match="reference_risk"):
+        check_against_saved_curves(tables.curves, other_pool)
+
+
+def test_replay_design_comes_from_the_run_configuration():
+    from active_testing_benchmark.experiments.replay_acquisitions import (
+        ReplayDesign,
+        method_seed,
+    )
+    from active_testing_benchmark.reporting.suite import SuiteError
+
+    configuration = {
+        "seed": 1226950340,
+        "repetitions": 100,
+        "pool_size": 500,
+        "budget": 250,
+        "acquisition_batch_size": 5,
+        "protected_columns": ["gender", "race"],
+        "stratification_attribute": None,
+        "pool_sampling": "class_stratified",
+    }
+    design = ReplayDesign.from_configuration(configuration)
+    assert design == ReplayDesign(1226950340, 100, 500, 250, 5, ("gender", "race"))
+    frozen = ReplayDesign.from_configuration({**configuration, "pool_sampling": "fixed"})
+    assert frozen.pool_size is None
+    with pytest.raises(SuiteError, match="stratification attribute"):
+        ReplayDesign.from_configuration({**configuration, "stratification_attribute": "race"})
+    # Replay 0 uses the benchmark's method seed, wrapped to 32 bits like it.
+    assert method_seed(2**32 - 1, 1, 0) == 0
+    assert method_seed(10, 4, 0) == 14
+    assert method_seed(10, 4, 1) != method_seed(10, 4, 0)
+
+
+def test_replay_never_trains_a_missing_ensemble_member(tmp_path, monkeypatch):
+    from active_testing_benchmark.experiments import replay_acquisitions
+
+    def no_training(*args, **kwargs):
+        raise AssertionError("the replay must never train a surrogate")
+
+    monkeypatch.setattr(replay_acquisitions, "train_resnet_ensemble", no_training)
+    checkpoint = tmp_path / "AT_dev" / "dr" / "resnet.pt"
+    cache_dir = utils.ensemble_cache_dir(checkpoint, 7)
+    cache_dir.mkdir(parents=True)
+    for index in range(4):
+        (cache_dir / f"member-{index}.pt").touch()
+
+    with pytest.raises(FileNotFoundError, match="member-4.pt"):
+        replay_acquisitions.load_cached_ensemble(
+            checkpoint, TrainingConfig(random_state=7), ["no", "yes"], "cpu"
+        )

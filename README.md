@@ -665,6 +665,28 @@ one row per image with its sample ID, image path, label, predicted class, class
 probabilities and cross-entropy loss. Without these files `report-results`
 skips the loss distribution and says so.
 
+#### Replay of acquisitions
+
+The benchmark keeps only the risk curves, not which images each method
+acquired. A run is deterministic given its seed, checkpoint, cached deep
+ensemble and evaluation source, so `replay-acquisitions` runs the Kossen and
+PPAT trajectories of the expensive surrogate tier again and saves what they
+acquire. It replays one suite or every model seed of a multi-seed set:
+
+```bash
+just replay-acquisitions reports/active-testing/thesis-seeds-dev
+```
+
+Every replayed risk curve must equal the saved curve exactly, or the replay
+stops and writes nothing for that disease. It saves
+`replay_acquisitions_<disease>.csv` (one row per acquired image) and
+`replay_pools_<disease>.csv` (one row per pool image, with its true loss, the
+deep ensemble's expected loss and each method's first proposal) next to the
+suite's runs, and skips a disease whose files exist, so an interrupted replay
+continues. `--seed` and `--disease` restrict it, and `--extra-seeds K` adds `K`
+trajectories per pool with method seeds the run never used. The columns are
+described in `reporting/replay_mechanism.py`.
+
 #### Pool diagnostics
 
 `pool-diagnostics` is not part of the experiment suite and is not run by
