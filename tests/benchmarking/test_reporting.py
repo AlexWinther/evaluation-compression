@@ -2322,3 +2322,25 @@ def test_replay_metrics_are_reported_as_mean_and_range_over_the_model_seeds(tmp_
     assert expected["mean"] == pytest.approx(1.0)
     assert (expected["seed_min"], expected["seed_max"]) == pytest.approx((0.5, 1.5))
     assert expected["n_seeds"] == 2
+
+
+def test_report_writes_the_replay_metrics_of_each_disease_with_replay_files(suite_dir, capsys):
+    write_synthetic_replay(suite_dir, "dr")
+
+    run_report(suite_dir)
+
+    summary = pd.read_csv(suite_dir / "analysis" / replay_mechanism.MECHANISM_FILENAME)
+    assert set(summary["disease"]) == {"dr"}
+    assert set(summary["n_seeds"]) == {1}
+    assert "No replay of glaucoma" in capsys.readouterr().out
+
+
+def test_report_without_replay_files_skips_the_replay_metrics_and_says_how_to_add_it(
+    suite_dir, capsys
+):
+    run_report(suite_dir)
+
+    assert not (suite_dir / "analysis" / replay_mechanism.MECHANISM_FILENAME).exists()
+    output = capsys.readouterr().out
+    assert "replay metrics are skipped" in output
+    assert "just replay-acquisitions" in output
