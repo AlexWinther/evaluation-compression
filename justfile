@@ -247,7 +247,7 @@ _thesis-experiments protocol repetitions pool_size budget acquisition_batch_size
 [arg("checkpoint_dir", long="checkpoint-dir")]
 [arg("reuse_trained_model", long="reuse-trained-model", value="true")]
 [arg("results_dir", long="results-dir")]
-thesis-seeds-dev seeds="10" base_seed="" oracle_seeds="1" repetitions="100" checkpoint_metric="validation_loss" checkpoint_dir="models/seeds-dev" reuse_trained_model="false" results_dir="reports/active-testing/thesis-seeds-dev" *flags:
+thesis-seeds-dev seeds="10" base_seed="" oracle_seeds="1" repetitions="200" checkpoint_metric="validation_loss" checkpoint_dir="models/seeds-dev" reuse_trained_model="false" results_dir="reports/active-testing/thesis-seeds-dev" *flags:
     just _thesis-seeds development "$@"
 
 # Run the final thesis suite for several seeds on the held-out test split (asks to confirm once)
@@ -259,7 +259,7 @@ thesis-seeds-dev seeds="10" base_seed="" oracle_seeds="1" repetitions="100" chec
 [arg("checkpoint_dir", long="checkpoint-dir")]
 [arg("reuse_trained_model", long="reuse-trained-model", value="true")]
 [arg("results_dir", long="results-dir")]
-thesis-seeds-final seeds="10" base_seed="" oracle_seeds="1" repetitions="100" checkpoint_metric="validation_loss" checkpoint_dir="models/seeds-final" reuse_trained_model="false" results_dir="reports/active-testing/thesis-seeds-final" *flags:
+thesis-seeds-final seeds="10" base_seed="" oracle_seeds="1" repetitions="200" checkpoint_metric="validation_loss" checkpoint_dir="models/seeds-final" reuse_trained_model="false" results_dir="reports/active-testing/thesis-seeds-final" *flags:
     just _thesis-seeds final "$@"
 
 # The loop shared by thesis-seeds-dev and thesis-seeds-final. Each seed trains its own model
