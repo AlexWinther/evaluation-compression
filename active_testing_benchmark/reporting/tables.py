@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
@@ -280,11 +279,11 @@ def per_seed_ratio_table_latex(
 
     `per_seed` is `seed_set.per_seed_ratio_summary` and `pooled` the combined
     `statistics.geo_mean_ratio_summary` of the same set. Each cell is the geometric-mean MSE
-    ratio of one model seed, without its interval, which is in the CSV. A ratio whose own
-    95% interval lies below one is bold and one whose interval lies above one is marked with
-    a dagger. These marks are not adjusted for multiple comparisons. The seeds are numbered
-    in the order of the set. The last row repeats the pooled ratio of the ratio table, with
-    the marks of that table, which are Holm-adjusted at `alpha`.
+    ratio of one model seed, without its interval, which is in the CSV. As in the ratio
+    table, a ratio significantly below one after the Holm adjustment at `alpha` is bold and
+    one significantly above one is marked with a dagger. A seed's ratios are adjusted within
+    that seed. The seeds are numbered in the order of the set. The last row repeats the
+    pooled ratio of the ratio table, with the marks of that table.
     """
     diseases = [disease for disease in DISEASE_LABELS if disease in set(per_seed["disease"])]
     columns = [
@@ -303,12 +302,9 @@ def per_seed_ratio_table_latex(
             cells.append(_latex_cell(rows[column]))
         return cells
 
-    # A seed's own interval marks its cells, the Holm-adjusted p-value the pooled row.
-    own_direction = np.select(
-        [per_seed["hi"] < 1, per_seed["lo"] > 1], ["better", "worse"], default=""
-    )
     per_seed = per_seed.assign(
-        text=per_seed["geo_mean_ratio"].map("{:.2f}".format), direction=own_direction
+        text=per_seed["geo_mean_ratio"].map("{:.2f}".format),
+        direction=significance_direction(per_seed, alpha),
     )
     pooled = pooled.assign(
         text=pooled["geo_mean_ratio"].map("{:.2f}".format),

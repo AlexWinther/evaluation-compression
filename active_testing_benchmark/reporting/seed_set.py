@@ -151,14 +151,14 @@ def per_seed_ratio_summary(errors: pd.DataFrame, n_boot: int, seed: int) -> pd.D
     """`statistics.geo_mean_ratio_summary` of each model seed on its own.
 
     `errors` is `across_seeds` of `suite.estimation_errors`. Each seed's ratios and intervals
-    are those of its own suite, from the bootstrap over its repetitions. The Holm adjustment
-    is left out, since the per-seed rows are a description of the models, not a family of
-    tests. Returns the summary columns without `p_holm`, with `MODEL_SEED` in front.
+    are those of its own suite, from the bootstrap over its repetitions. `p_holm` is adjusted
+    within the seed, over the comparisons of that seed alone, as in the report of its own
+    suite. Returns the summary columns with `MODEL_SEED` in front.
     """
     frames = [
-        statistics.geo_mean_ratio_summary(in_seed.drop(columns=MODEL_SEED), n_boot, seed)
-        .drop(columns="p_holm")
-        .assign(**{MODEL_SEED: model_seed})
+        statistics.geo_mean_ratio_summary(in_seed.drop(columns=MODEL_SEED), n_boot, seed).assign(
+            **{MODEL_SEED: model_seed}
+        )
         for model_seed, in_seed in errors.groupby(MODEL_SEED, sort=False)
     ]
     summary = pd.concat(frames, ignore_index=True)
