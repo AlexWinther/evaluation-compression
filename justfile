@@ -393,6 +393,10 @@ pool-diagnostics run *args: requirements
 per-image-losses suite_dir *args: requirements
     uv run python -m active_testing_benchmark.experiments.per_image_losses "$@"
 
+# Replay the Kossen and PPAT acquisitions of a suite or multi-seed set and save them next to its runs
+replay-acquisitions suite_dir *args: requirements
+    uv run python -m active_testing_benchmark.experiments.replay_acquisitions "$@"
+
 # Write the tables and figures of an experiment suite under its analysis directory
 report-results *args: requirements
     #!/usr/bin/env bash
