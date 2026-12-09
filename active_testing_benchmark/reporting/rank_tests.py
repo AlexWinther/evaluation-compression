@@ -17,6 +17,7 @@ from active_testing_benchmark.reporting.statistics import (
     BASELINE,
     MODEL_SEED,
     holm_adjust,
+    repetition_matrix,
 )
 
 # Methods of the gated rank tests. ASE is left out: its ratios already show that it is worse
@@ -54,20 +55,39 @@ def repetition_scores(errors: pd.DataFrame, methods: tuple[str, ...]) -> pd.Data
     )
 
 
+def seed_scores(errors: pd.DataFrame, methods: tuple[str, ...]) -> pd.DataFrame:
+    """Budget-averaged log MSE per model seed (rows) and method (columns).
+
+    `errors` holds one disease and surrogate tier of a multi-seed set, with a `MODEL_SEED`
+    column. Repetitions of one seed share a trained model, so they are not independent
+    units. The model seeds are, so each seed is reduced to one score per method: the mean
+    over the budgets of the log of its MSE. The difference of two methods' scores is then
+    the log of the seed's geometric-mean MSE ratio, the quantity of the ratio table.
+    """
+    log_mse = {
+        model_seed: np.log(repetition_matrix(in_seed.drop(columns=MODEL_SEED)).mean())
+        for model_seed, in_seed in errors.groupby(MODEL_SEED)
+    }
+    return pd.DataFrame(
+        {
+            method: {model_seed: values[method].mean() for model_seed, values in log_mse.items()}
+            for method in methods
+        }
+    )
+
+
 def _scores_per_disease_and_tier(errors: pd.DataFrame, methods: tuple[str, ...]):
-    """Yield the disease, surrogate tier and repetition scores of every disease and tier pair."""
+    """Yield the disease, surrogate tier and scores of every disease and tier pair.
+
+    The scores are `repetition_scores` for one suite and `seed_scores` for a multi-seed set,
+    whose tests then rank and pair the model seeds instead of the repetitions. Their
+    `n_reps` is then the number of model seeds.
+    """
     for (disease, tier), in_disease_tier in errors.groupby(["disease", "surrogate_tier"]):
         if MODEL_SEED not in in_disease_tier.columns:
             yield disease, tier, repetition_scores(in_disease_tier, methods)
             continue
-        # A multi-seed set: each model seed scores its repetitions against its own baseline
-        # RMSE, and the repetitions of every seed are then ranked together. Repetitions of one
-        # seed share a model, so they are less independent than the tests assume.
-        per_seed = [
-            repetition_scores(in_seed.drop(columns=MODEL_SEED), methods)
-            for _, in_seed in in_disease_tier.groupby(MODEL_SEED)
-        ]
-        yield disease, tier, pd.concat(per_seed, ignore_index=True)
+        yield disease, tier, seed_scores(in_disease_tier, methods)
 
 
 def friedman_test(errors: pd.DataFrame, methods: tuple[str, ...] = ALL_METHODS) -> pd.DataFrame:
