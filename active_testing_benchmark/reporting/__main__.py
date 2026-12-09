@@ -16,6 +16,7 @@ from active_testing_benchmark.reporting import (
     outputs,
     pool_counts,
     rank_tests,
+    replay_mechanism,
     seed_set,
     statistics,
     tables,
@@ -121,6 +122,11 @@ def write_outputs(
     written += write_appendix_tables(suite.analysis_dir, allocation_curves, diagnostics)
     written += loss_distribution.write_loss_distribution(suite)
     written += inspection_panel.write_inspection_panel(suite)
+    # The run's seed is the model seed of a single suite. Every run of the suite records it.
+    model_seed = int(suite.runs[0].configuration["seed"])
+    written += replay_mechanism.write_replay_mechanism(
+        suite.analysis_dir, {model_seed: suite.directory}, suite.diseases
+    )
     written.append(outputs.write_provenance(suite.analysis_dir, provenance))
     print(f"Wrote {len(written)} outputs to {suite.analysis_dir}")
 
@@ -152,6 +158,8 @@ def write_seed_set_outputs(
       of its own surrogates (`write_diagnostics_scatter`).
     - The loss distribution and the manual inspection panel summarise every model
       (`write_seed_set_loss_outputs`).
+    - `replay_mechanism.csv` reports each replay metric as the mean over the model seeds with
+      the range across them (`replay_mechanism.write_replay_mechanism`).
     """
     if report_dir is not None:
         outputs.check_report_dir(report_dir)
@@ -216,6 +224,11 @@ def write_seed_set_outputs(
     written += write_appendix_tables(analysis_dir, allocation_curves, diagnostics)
     written += write_diagnostics_scatter(seeds, per_seed, n_boot, seed)
     written += write_seed_set_loss_outputs(seeds)
+    written += replay_mechanism.write_replay_mechanism(
+        analysis_dir,
+        {seed: suite.directory for seed, suite in zip(seeds.seeds, seeds.suites)},
+        seeds.suites[0].diseases,
+    )
     written.append(outputs.write_provenance(analysis_dir, provenance))
     print(f"Wrote {len(written)} outputs to {analysis_dir}")
 
