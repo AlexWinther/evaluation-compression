@@ -221,3 +221,193 @@ def write_loss_distribution(suite: ExperimentSuite) -> list[Path]:
     numbers.to_csv(numbers_path, index=False)
     figure = loss_distribution_plot(tables)
     return [numbers_path, *save_figure(figure, suite.analysis_dir, FIGURE_NAME)]
+
+
+# A multi-seed set evaluates one model per seed on the same evaluation source, so each image
+# has one loss per model. An image is stably costly when it is among the costliest
+# `TOP_FRACTION` of at least this share of the models.
+STABLE_MODEL_SHARE = 0.8
+
+
+def loss_matrix(tables: list[pd.DataFrame]) -> pd.DataFrame:
+    """Per-image losses of several models on one evaluation source, images by models.
+
+    `tables` holds the per-image loss table of each model. They must list the same images in
+    the same order, which they do when every model is evaluated on the same source. The rows
+    are indexed by `sample_id` and the columns number the models from 0.
+    """
+    sample_ids = tables[0]["sample_id"]
+    for table in tables[1:]:
+        if not table["sample_id"].equals(sample_ids):
+            raise ValueError("The per-image loss tables do not list the same images in order.")
+    return pd.DataFrame(
+        {position: table["loss"].to_numpy() for position, table in enumerate(tables)},
+        index=sample_ids.to_numpy(),
+    )
+
+
+def mean_loss_table(tables: list[pd.DataFrame]) -> pd.DataFrame:
+    """One per-image loss table that averages several models, in the single-model format.
+
+    `loss` and each `probability_<k>` are the mean over the models, and `predicted` is the
+    class with the highest mean probability. The other columns are those of the first table.
+    The costliest images of this table are the ones costly across the models, so the
+    single-model summaries can be reused on it (`inspection_panel.inspection_selection`).
+    """
+    losses = loss_matrix(tables)
+    mean = tables[0].copy()
+    mean["loss"] = losses.mean(axis=1).to_numpy()
+    probabilities = np.mean([probability_matrix(table) for table in tables], axis=0)
+    for index in range(probabilities.shape[1]):
+        mean[f"probability_{index}"] = probabilities[:, index]
+    mean["predicted"] = probabilities.argmax(axis=1)
+    return mean
+
+
+def top_image_counts(losses: pd.DataFrame, top_fraction: float = TOP_FRACTION) -> pd.Series:
+    """In how many models each image is among the costliest `top_fraction`, per image.
+
+    `losses` is a `loss_matrix`. Images that are never among the costliest have a count of 0.
+    """
+    count = top_fraction_count(len(losses), top_fraction)
+    in_top = np.zeros(losses.shape, dtype=bool)
+    for column, model in enumerate(losses.columns):
+        in_top[costliest_order(losses[model].to_numpy())[:count], column] = True
+    return pd.Series(in_top.sum(axis=1), index=losses.index)
+
+
+def seed_set_concentration_numbers(
+    tables: list[pd.DataFrame], top_fraction: float = TOP_FRACTION
+) -> dict[str, float]:
+    """How the loss concentrates, and whether in the same images, across several models.
+
+    - `risk_mean`: the mean risk of the models.
+    - `top_loss_share_mean`, `_min`, `_max`: the share of a model's loss in its costliest
+      `top_fraction` of images (`loss_concentration_numbers`), over the models.
+    - `mean_loss_top_share`: that share for the per-image loss averaged over the models.
+    - `top_overlap`: the mean share of images that the costliest `top_fraction` of two models
+      have in common, over every pair of models. It is 1 when all models are wrong on the
+      same images and near `top_fraction` when their costly images are unrelated.
+    - `stable_top_images`: the images among the costliest `top_fraction` of at least
+      `STABLE_MODEL_SHARE` of the models, and `stable_top_positive_share`, the share of them
+      with label 1 (NaN without such images).
+    - `image_variance_share`: the share of the variance of the loss that the image explains,
+      the variance of the per-image mean loss over the total variance (a one-way analysis of
+      variance, images as groups). The rest is variation between the models on one image.
+    """
+    losses = loss_matrix(tables)
+    n_images, n_models = losses.shape
+    count = top_fraction_count(n_images, top_fraction)
+    per_model = [loss_concentration_numbers(table, top_fraction) for table in tables]
+    shares = np.array([numbers["top_loss_share"] for numbers in per_model])
+    counts = top_image_counts(losses, top_fraction)
+    # Two models share the images both place among their costliest. Summing the pairs per
+    # image counts every such pair once.
+    shared_pairs = (counts * (counts - 1) / 2).sum()
+    n_pairs = n_models * (n_models - 1) / 2
+    stable = counts >= STABLE_MODEL_SHARE * n_models
+    labels = pd.Series(tables[0]["label"].to_numpy(), index=losses.index)
+    mean_loss = losses.mean(axis=1)
+    within_image = losses.var(axis=1, ddof=1).mean() if n_models > 1 else 0.0
+    between_images = mean_loss.var(ddof=1)
+    return {
+        "n_images": n_images,
+        "n_models": n_models,
+        "risk_mean": float(np.mean([numbers["risk"] for numbers in per_model])),
+        "top_fraction": top_fraction,
+        "top_loss_share_mean": float(shares.mean()),
+        "top_loss_share_min": float(shares.min()),
+        "top_loss_share_max": float(shares.max()),
+        "mean_loss_top_share": float(mean_loss.nlargest(count).sum() / mean_loss.sum()),
+        "top_overlap": float(shared_pairs / (n_pairs * count)) if n_pairs else float("nan"),
+        "stable_top_images": int(stable.sum()),
+        "stable_top_positive_share": float(labels[stable].mean()) if stable.any() else np.nan,
+        "image_variance_share": float(between_images / (between_images + within_image)),
+    }
+
+
+def seed_set_loss_distribution_plot(
+    tables: dict[str, list[pd.DataFrame]], figsize: tuple[float, float] = (FULL_WIDTH, 3.0)
+) -> Figure:
+    """The loss concentration of every model and whether the models agree on the costly images.
+
+    The left panel draws the concentration curve (`concentration_curve`) of each model as a
+    thin line and that of the per-image loss averaged over the models as a thick one, per
+    disease. The right panel counts, for the images that are among the costliest
+    `TOP_FRACTION` of at least one model, in how many models they are. Bars at the right
+    mean the models are wrong on the same images, bars at the left on different ones.
+    """
+    diseases = [disease for disease in DISEASE_LABELS if disease in tables]
+    n_models = max(len(tables[disease]) for disease in diseases)
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        curve_ax, count_ax = figure.subplots(1, 2)
+        curve_ax.plot([0, 1], [0, 1], color=NEUTRAL_COLOR, ls="--", lw=1)
+        curve_ax.axvline(TOP_FRACTION, color=NEUTRAL_COLOR, ls=":", lw=1)
+        bar_width = 0.8 / len(diseases)
+        for position, disease in enumerate(diseases):
+            color = DISEASE_COLORS[disease]
+            for table in tables[disease]:
+                curve_ax.plot(*concentration_curve(table["loss"]), color=color, lw=0.6, alpha=0.35)
+            mean = mean_loss_table(tables[disease])
+            curve_ax.plot(*concentration_curve(mean["loss"]), color=color, lw=1.8)
+            counts = top_image_counts(loss_matrix(tables[disease]))
+            images = (
+                counts[counts > 0].value_counts().reindex(range(1, n_models + 1), fill_value=0)
+            )
+            offset = (position - (len(diseases) - 1) / 2) * bar_width
+            count_ax.bar(images.index + offset, images.to_numpy(), width=bar_width, color=color)
+        curve_ax.set(xlim=(0, 1), ylim=(0, 1))
+        curve_ax.xaxis.set_major_formatter(PercentFormatter(1))
+        curve_ax.yaxis.set_major_formatter(PercentFormatter(1))
+        curve_ax.set_title("Loss concentration", loc="left")
+        curve_ax.set_xlabel("Costliest images (share of the source)")
+        curve_ax.set_ylabel("Share of the total loss")
+        count_ax.set_xticks(range(1, n_models + 1))
+        count_ax.set_title(f"Images among a model's costliest {TOP_FRACTION:.0%}", loc="left")
+        count_ax.set_xlabel(f"Models (of {n_models}) that place the image there")
+        count_ax.set_ylabel("Images")
+        for ax in (curve_ax, count_ax):
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+        handles = [
+            Line2D([], [], color=DISEASE_COLORS[d], lw=2, label=DISEASE_LABELS[d])
+            for d in diseases
+        ]
+        handles += [
+            Line2D([], [], color=NEUTRAL_COLOR, lw=0.6, alpha=0.6, label="One model"),
+            Line2D([], [], color=NEUTRAL_COLOR, lw=1.8, label="Mean loss over the models"),
+            Line2D([], [], color=NEUTRAL_COLOR, ls="--", lw=1, label="Equal loss per image"),
+            Line2D(
+                [], [], color=NEUTRAL_COLOR, ls=":", lw=1,
+                label=f"Costliest {TOP_FRACTION:.0%} of images",
+            ),
+        ]  # fmt: skip
+        figure.legend(
+            handles=handles, loc="lower center", ncol=3, frameon=False,
+            bbox_to_anchor=(0.5, 0.98),
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
+def write_seed_set_loss_distribution(
+    analysis_dir: Path, tables: dict[str, list[pd.DataFrame]]
+) -> list[Path]:
+    """Write the loss-distribution figure and `NUMBERS_FILENAME` of a multi-seed set.
+
+    `tables` maps each disease to the per-image loss tables of its models, one per model
+    seed. The outputs have the names of `write_loss_distribution`, with the numbers of
+    `seed_set_concentration_numbers` and the figure of `seed_set_loss_distribution_plot`.
+    """
+    numbers = pd.DataFrame(
+        [
+            {"disease": disease, **seed_set_concentration_numbers(disease_tables)}
+            for disease, disease_tables in tables.items()
+        ]
+    )
+    analysis_dir.mkdir(parents=True, exist_ok=True)
+    numbers_path = analysis_dir / NUMBERS_FILENAME
+    numbers.to_csv(numbers_path, index=False)
+    figure = seed_set_loss_distribution_plot(tables)
+    return [numbers_path, *save_figure(figure, analysis_dir, FIGURE_NAME)]

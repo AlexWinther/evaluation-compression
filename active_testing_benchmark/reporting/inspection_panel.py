@@ -154,17 +154,27 @@ def write_inspection_panel(suite: ExperimentSuite) -> list[Path]:
             f"inspection panel is skipped. {per_image_losses_hint(suite.directory)}"
         )
         return []
-    selection = inspection_selection(read_per_image_losses(losses_path))
+    return write_panel_of_table(suite.analysis_dir, read_per_image_losses(losses_path))
+
+
+def write_panel_of_table(analysis_dir: Path, table: pd.DataFrame) -> list[Path]:
+    """Write the panel and `SELECTION_FILENAME` for the images of one per-image loss table.
+
+    `table` is the per-image loss table of one model, or `loss_distribution.mean_loss_table`
+    of the models of a multi-seed set, whose costliest images are costly across the models.
+    Writes nothing, and prints why, when an image of the selection is not found.
+    """
+    selection = inspection_selection(table)
     missing = [path for path in selection["image_path"] if not Path(path).exists()]
     if missing:
         print(
             f"{len(missing)} of the {len(selection)} images of the manual inspection panel "
             f"are missing, for example {missing[0]}, so the panel is skipped. It reads the "
-            f"SLO images at the paths in {losses_path}."
+            "SLO images at the paths in the per-image loss file."
         )
         return []
-    suite.analysis_dir.mkdir(parents=True, exist_ok=True)
-    selection_path = suite.analysis_dir / SELECTION_FILENAME
+    analysis_dir.mkdir(parents=True, exist_ok=True)
+    selection_path = analysis_dir / SELECTION_FILENAME
     selection.to_csv(selection_path, index=False)
     figure = inspection_panel_plot(selection)
-    return [selection_path, *save_figure(figure, suite.analysis_dir, FIGURE_NAME)]
+    return [selection_path, *save_figure(figure, analysis_dir, FIGURE_NAME)]

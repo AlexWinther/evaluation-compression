@@ -670,6 +670,103 @@ def write_surrogate_quality(directory: Path, quality: pd.DataFrame) -> list[Path
     ]
 
 
+def diagnostics_scatter_plot(
+    points: pd.DataFrame,
+    fits: pd.DataFrame,
+    bands: pd.DataFrame,
+    panels: tuple,
+    figsize: tuple[float, float] = (FULL_WIDTH, 3.0),
+) -> Figure:
+    """The measured MSE ratio of every model seed against the diagnostic that predicts it.
+
+    `points`, `fits` and `bands` come from `seed_set.diagnostic_points` and
+    `seed_set.diagnostic_fits`, and `panels` are the `seed_set.DiagnosticPanel`s to draw, one
+    panel each. A point is one model seed in one disease (colour) and surrogate tier (hollow
+    for the cheap tier, filled for the expensive one), with the 95% interval of its own MSE
+    ratio as a thin bar. The line is the least-squares fit through all points of the panel
+    and the shaded band its 95% bootstrap interval over model seeds. Each panel states the
+    correlation of the log MSE ratio with the diagnostic and its interval. A panel with an
+    identity line marks with dashes where the measured ratio equals the predicted one.
+    """
+    diseases = present_diseases(points)
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(1, len(panels), squeeze=False)[0]
+        for ax, panel in zip(axes, panels):
+            in_panel = points[points["method"] == panel.method]
+            band = bands[bands["method"] == panel.method]
+            fit = fits[fits["method"] == panel.method].iloc[0]
+            ax.axhline(1, color="black", lw=0.8, zorder=1)
+            if panel.identity_line:
+                ax.axline(
+                    (1, 1), (1.1, 1.1), color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8,
+                    zorder=1,
+                )  # fmt: skip
+            ax.fill_between(
+                band["value"], band["lo"], band["hi"], color=NEUTRAL_COLOR, alpha=0.15, lw=0
+            )
+            ax.plot(band["value"], band["fit"], color=NEUTRAL_COLOR, lw=1.2, zorder=2)
+            for (disease, tier), group in in_panel.groupby(["disease", "surrogate_tier"]):
+                color = DISEASE_COLORS[disease]
+                ratio = group["geo_mean_ratio"]
+                ax.errorbar(
+                    group["value"], ratio, yerr=[ratio - group["lo"], group["hi"] - ratio],
+                    fmt=TIER_STYLES[tier].marker, ms=4.5, color=color,
+                    mfc=tier_face_color(tier, color), mec=color, mew=1.0, elinewidth=0.5,
+                    alpha=0.9, zorder=3,
+                )  # fmt: skip
+            ax.set_yscale("log")
+            lower, upper = in_panel["lo"].min(), in_panel["hi"].max()
+            ax.set_ylim(lower / 1.05, upper * 1.05)
+            if upper / lower > 20:
+                _decade_ticks(ax.yaxis, lower, upper)
+            else:
+                set_ratio_ticks(ax.yaxis, lower, upper)
+            if panel.log_x:
+                ax.set_xscale("log")
+                x_lower, x_upper = in_panel["value"].min() / 1.03, in_panel["value"].max() * 1.03
+                ax.set_xlim(x_lower, x_upper)
+                _ticks_within(ax.xaxis, INSET_LOG_TICKS, x_lower, x_upper)
+            ax.minorticks_off()
+            ax.set_title(METHOD_LABELS[panel.method], loc="left")
+            ax.set_xlabel(panel.axis_label)
+            ax.text(
+                0.03, 0.97,
+                f"r = {fit['correlation']:.2f} "
+                f"[{fit['correlation_lo']:.2f}, {fit['correlation_hi']:.2f}]",
+                transform=ax.transAxes, ha="left", va="top", fontsize=7,
+            )  # fmt: skip
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+        axes[0].set_ylabel("MSE relative to uniform sampling")
+        marker = {"ls": "", "color": NEUTRAL_COLOR}
+        handles = [
+            Line2D([], [], color=DISEASE_COLORS[d], lw=2, label=DISEASE_LABELS[d])
+            for d in diseases
+        ]
+        handles += [
+            Line2D(
+                [], [], marker="o", ms=5, mfc="white", mew=1.0,
+                label=f"{TIER_LABELS['cheap']} (cheap)", **marker,
+            ),
+            Line2D([], [], marker="o", ms=5, label=f"{TIER_LABELS['expensive']} (expensive)", **marker),
+            Line2D([], [], color=NEUTRAL_COLOR, lw=1.2, label="Linear fit"),
+        ]  # fmt: skip
+        if any(panel.identity_line for panel in panels):
+            handles.append(
+                Line2D(
+                    [], [], color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8,
+                    label=IDENTITY_LABEL,
+                )
+            )  # fmt: skip
+        figure.legend(
+            handles=handles, loc="lower center", ncol=3, frameon=False,
+            bbox_to_anchor=(0.5, 0.98),
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
 # Labels of the protected attributes in the subgroup interval plot, in row order.
 ATTRIBUTE_LABELS = {
     "gender": "Gender",
