@@ -145,8 +145,10 @@ def write_seed_set_outputs(
     - The oracle settings of the surrogate-quality figure come from the seeds that ran the
       oracle sweeps, while its real surrogates combine every seed. The diagnostics are
       averaged over the seeds (`seed_set.mean_surrogate_diagnostics`).
-    - The loss distribution and the manual inspection panel describe one model, so they
-      are written per seed by `write_outputs` on a seed's own suite directory, not here.
+    - `diagnostics_scatter` relates the MSE ratio of every model seed to the diagnostics
+      of its own surrogates (`write_diagnostics_scatter`).
+    - The loss distribution and the manual inspection panel summarise every model
+      (`write_seed_set_loss_outputs`).
     """
     if report_dir is not None:
         outputs.check_report_dir(report_dir)
@@ -208,16 +210,81 @@ def write_seed_set_outputs(
         seeds, lambda suite: label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
     )
     written += write_appendix_tables(analysis_dir, allocation_curves, diagnostics)
+    written += write_diagnostics_scatter(seeds, per_seed, n_boot, seed)
+    written += write_seed_set_loss_outputs(seeds)
     written.append(outputs.write_provenance(analysis_dir, provenance))
     print(f"Wrote {len(written)} outputs to {analysis_dir}")
-    print(
-        "The loss distribution and the manual inspection panel describe one model. Write "
-        "them with `just report-results` on a seed's own suite directory."
-    )
 
     if report_dir is not None:
         copied = outputs.copy_to_report_dir(written, report_dir)
         print(f"Copied {len(copied)} outputs to {report_dir}")
+    return written
+
+
+def write_diagnostics_scatter(
+    seeds: seed_set.SeedSet, per_seed: pd.DataFrame, n_boot: int, seed: int
+) -> list[Path]:
+    """Write the diagnostics scatter of a multi-seed set with its points and fits as CSV.
+
+    `per_seed` is `seed_set.per_seed_ratio_summary`. `diagnostics_scatter` relates the MSE
+    ratio of every model seed to the diagnostic of that seed's own surrogates, with a
+    linear fit per method (`seed_set.diagnostic_fits`).
+    """
+    points = seed_set.diagnostic_points(seeds, per_seed)
+    fits, bands = seed_set.diagnostic_fits(points, n_boot, seed)
+    written = []
+    for name, frame in (("diagnostics_scatter", points), ("diagnostics_fit", fits)):
+        frame.to_csv(seeds.analysis_dir / f"{name}.csv", index=False)
+        written.append(seeds.analysis_dir / f"{name}.csv")
+    # A panel whose diagnostic the runs did not record has no fit and is not drawn.
+    panels = tuple(
+        panel for panel in seed_set.DIAGNOSTIC_PANELS if panel.method in set(fits["method"])
+    )
+    figure = figures.diagnostics_scatter_plot(points, fits, bands, panels)
+    return written + figures.save_figure(figure, seeds.analysis_dir, "diagnostics_scatter")
+
+
+def write_seed_set_loss_outputs(seeds: seed_set.SeedSet) -> list[Path]:
+    """Write the loss distribution and the manual inspection panel of a multi-seed set.
+
+    Every model seed is evaluated on the same evaluation source, so each image has one loss
+    per model. The loss distribution shows every model and their mean, and whether the
+    models are wrong on the same images (`loss_distribution.write_seed_set_loss_distribution`).
+    The inspection panel draws from the images that are costliest on average over the
+    models, and is written for a development set only, like the panel of one suite. A
+    disease is left out, with a note, when a seed has no per-image loss file of it.
+    """
+    tables = {}
+    for disease in seeds.suites[0].diseases:
+        paths = [
+            loss_distribution.per_image_losses_path(suite.directory, disease)
+            for suite in seeds.suites
+        ]
+        missing = [path for path in paths if not path.exists()]
+        if missing:
+            print(
+                f"No per-image losses of {disease} for {len(missing)} of the "
+                f"{len(paths)} seeds, for example {missing[0]}, so the loss distribution "
+                "leaves it out."
+            )
+            continue
+        tables[disease] = [loss_distribution.read_per_image_losses(path) for path in paths]
+    if not tables:
+        return []
+    written = loss_distribution.write_seed_set_loss_distribution(seeds.analysis_dir, tables)
+    disease = inspection_panel.INSPECTION_DISEASE
+    experiments = {
+        run.configuration.get("experiment") for suite in seeds.suites for run in suite.runs
+    }
+    if disease in tables and experiments == {inspection_panel.INSPECTION_EXPERIMENT}:
+        written += inspection_panel.write_panel_of_table(
+            seeds.analysis_dir, loss_distribution.mean_loss_table(tables[disease])
+        )
+    else:
+        print(
+            "The manual inspection panel is skipped, since it shows a development set with "
+            f"per-image losses of {disease}."
+        )
     return written
 
 

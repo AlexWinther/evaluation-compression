@@ -1809,19 +1809,25 @@ def test_subgroup_summary_over_model_seeds_applies_the_label_rule_to_every_seed(
     assert female["geo_mean_ratio"].isna().all()
 
 
-def test_rank_tests_over_model_seeds_rank_the_repetitions_of_every_seed_together():
+def test_rank_tests_over_model_seeds_rank_and_pair_the_seeds_not_their_repetitions():
+    model_seeds = range(1, 11)
     errors = pd.concat(
-        [gate_errors().assign(**{statistics.MODEL_SEED: model_seed}) for model_seed in (7, 9)],
+        [gate_errors().assign(**{statistics.MODEL_SEED: model_seed}) for model_seed in model_seeds],
         ignore_index=True,
     )
 
     friedman, wilcoxon = rank_tests.gated_rank_tests(errors)
 
     friedman = friedman.set_index("disease")
-    # Twenty repetitions in a fixed order of five methods: chi2 = n (k - 1) = 80.
-    assert friedman.loc["dr", "n_reps"] == 20
-    assert friedman.loc["dr", "chi2"] == pytest.approx(80.0)
+    # Ten seeds, each with the methods in the same order: chi2 = n (k - 1) = 40 for the ten
+    # seeds, not 400 for their hundred repetitions.
+    assert friedman.loc["dr", "n_reps"] == 10
+    assert friedman.loc["dr", "chi2"] == pytest.approx(40.0)
     assert set(wilcoxon["disease"]) == {"dr"}
+    kossen = wilcoxon.set_index("method").loc["KossenActiveTesting"]
+    # A method that wins in all ten seeds has the smallest two-sided p-value ten pairs allow.
+    assert kossen["win_rate"] == 1.0
+    assert kossen["p"] == pytest.approx(2 / 2**10)
 
 
 # Model seeds of the synthetic multi-seed set, as `plan_seeds` derives them from this base.
@@ -1909,13 +1915,21 @@ def test_report_on_a_multi_seed_set_combines_the_seeds_and_lists_each_one(tmp_pa
     assert quality["kossen_predicted_variance_ratio"].notna().all()
     for name in ("ratio_intervals.pdf", "subgroup_ratio_summary_kossen.csv", "allocation_table.tex"):
         assert (analysis / name).exists()
-    # Outputs that describe one model are left to the report of a seed's own suite.
+    # Every seed's diagnostics meet its own ratios: two seeds, two diseases and two tiers.
+    points = pd.read_csv(analysis / "diagnostics_scatter.csv")
+    assert set(points.groupby("method").size()) == {8}
+    fits = pd.read_csv(analysis / "diagnostics_fit.csv").set_index("method")
+    assert fits.loc["KossenActiveTesting", "diagnostic"] == "kossen_predicted_variance_ratio"
+    assert (analysis / "diagnostics_scatter.pdf").exists()
+    # The synthetic set has no per-image losses, so the loss summary is left out with a note.
     assert not (analysis / "loss_distribution.pdf").exists()
     provenance = json.loads((analysis / "provenance.json").read_text())
     assert provenance["model_seeds"] == seeds
     assert provenance["oracle_seeds"] == seeds[:1]
     assert provenance["seed"] == SET_BASE_SEED
-    assert "2 model seeds, oracle sweeps on 1 of them" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "2 model seeds, oracle sweeps on 1 of them" in printed
+    assert "No per-image losses of dr for 2 of the 2 seeds" in printed
 
 
 def test_mean_surrogate_diagnostics_average_the_variance_gain_geometrically(tmp_path):
@@ -1946,3 +1960,59 @@ def test_multi_seed_set_fails_when_a_seed_has_no_suite_and_names_it(tmp_path):
     with pytest.raises(SystemExit, match=f"Seed {seeds[1]} .* has no suite directory"):
         seed_set_report(directory, "--n-boot", "50")
     assert not (directory / "analysis").exists()
+
+
+def test_diagnostic_fits_recover_a_known_line_and_resample_whole_model_seeds():
+    # Five model seeds with two points each, exactly on log(ratio) = 2 log(value) - 0.1.
+    values = np.linspace(0.8, 1.2, 10)
+    points = pd.DataFrame(
+        {
+            "method": "KossenActiveTesting",
+            statistics.MODEL_SEED: np.repeat(np.arange(5), 2),
+            "value": values,
+            "geo_mean_ratio": np.exp(2 * np.log(values) - 0.1),
+        }
+    )
+    panel = seed_set.DiagnosticPanel("KossenActiveTesting", "diagnostic", "label", log_x=True)
+
+    fits, bands = seed_set.diagnostic_fits(points, n_boot=50, seed=0, panels=(panel,))
+
+    fit = fits.iloc[0]
+    assert (fit["slope"], fit["intercept"]) == pytest.approx((2.0, -0.1))
+    assert fit["correlation"] == pytest.approx(1.0)
+    # Points on one line stay on it in every replicate, so the band has no width.
+    assert (fit["slope_lo"], fit["slope_hi"]) == pytest.approx((2.0, 2.0))
+    assert bands["lo"].to_numpy() == pytest.approx(bands["fit"].to_numpy())
+    assert bands["value"].iloc[[0, -1]].to_numpy() == pytest.approx([0.8, 1.2])
+
+
+def model_losses(losses):
+    """A per-image loss table of one model with the given losses, all of label 1."""
+    table = synthetic_per_image_losses(correct_losses=[], error_losses=losses)
+    return table.assign(sample_id=[f"{index:05d}" for index in range(len(losses))])
+
+
+def test_seed_set_concentration_numbers_tell_shared_costly_images_from_model_specific_ones():
+    # Twenty images, so the costliest 5% of a model is one image. Two models agree on it.
+    same = [model_losses([5.0, *[0.1] * 19]), model_losses([5.0, *[0.1] * 19])]
+    numbers = loss_distribution.seed_set_concentration_numbers(same)
+    assert (numbers["n_images"], numbers["n_models"]) == (20, 2)
+    assert numbers["top_overlap"] == pytest.approx(1.0)
+    assert numbers["stable_top_images"] == 1
+    assert numbers["image_variance_share"] == pytest.approx(1.0)
+    assert numbers["top_loss_share_mean"] == pytest.approx(5.0 / 6.9)
+
+    # Two models that are each wrong on another image share no costly image, and the
+    # variation of the loss lies between the models rather than between the images.
+    different = [model_losses([5.0, *[0.1] * 19]), model_losses([0.1, 5.0, *[0.1] * 18])]
+    numbers = loss_distribution.seed_set_concentration_numbers(different)
+    assert numbers["top_overlap"] == pytest.approx(0.0)
+    assert numbers["stable_top_images"] == 0
+    assert numbers["image_variance_share"] < 0.5
+    counts = loss_distribution.top_image_counts(loss_distribution.loss_matrix(different))
+    assert list(counts[:3]) == [1, 1, 0]
+    mean = loss_distribution.mean_loss_table(different)
+    assert mean["loss"].iloc[:2].to_numpy() == pytest.approx([2.55, 2.55])
+
+    with pytest.raises(ValueError, match="same images"):
+        loss_distribution.loss_matrix([different[0], different[1].iloc[::-1]])

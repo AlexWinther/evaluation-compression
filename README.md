@@ -296,7 +296,9 @@ just thesis-seeds-final
 ```
 
 By default each recipe derives 10 seeds from one base seed and runs the suite
-once per seed with 100 repetitions. Every seed trains its own model under test
+once per seed with 200 repetitions. Most of the spread between the per-seed MSE
+ratios is repetition noise within a seed, so the repetitions narrow the combined
+intervals more than further seeds would. Every seed trains its own model under test
 and surrogates, with checkpoints in `models/seeds-dev/seed-<seed>` and its own
 suite directory `reports/active-testing/thesis-seeds-dev/seed-<seed>` (or the
 `-final` directories). The seeds are written to `seeds.json` in the results
@@ -588,15 +590,24 @@ combined over the model seeds:
   epoch, risk and AUC of each seed's model under test.
 - The subgroup label rule (more than 15 labels in at least 90% of the
   repetitions) must hold for every model seed.
-- The rank tests rank the repetitions of all seeds together. Repetitions of one
-  seed share a model, so they are less independent than the tests assume.
+- The rank tests use the model seeds as their units, not the repetitions, which
+  share a model within a seed. Each seed is reduced to one score per method, its
+  budget-averaged log MSE, so `n_reps` in their tables is the number of seeds.
 - In the surrogate-quality figure the oracle settings come from the seeds that
   ran the oracle sweeps, and the real surrogates combine every seed. The
   diagnostics are averaged over the seeds.
-- The loss distribution and the manual inspection panel describe one model.
-  They are written by running the command on one seed's own suite directory,
-  for example `reports/active-testing/thesis-seeds-dev/seed-<seed>`, which gives
-  that seed's full single-suite analysis.
+- `diagnostics_scatter` plots the MSE ratio of every model seed against the
+  diagnostic of that seed's own surrogates, with a linear fit per method and a
+  bootstrap band over model seeds. `diagnostics_fit.csv` holds the slopes and
+  correlations.
+- The loss distribution draws the concentration curve of every model and of the
+  per-image loss averaged over the models, and counts in how many models each
+  image is among the costliest 5%. `loss_concentration.csv` then reports how much
+  the models agree on the costly images. The manual inspection panel draws from
+  the images that are costliest on average over the models.
+- Running the command on one seed's own suite directory, for example
+  `reports/active-testing/thesis-seeds-dev/seed-<seed>`, gives that seed's full
+  single-suite analysis.
 
 Reporting also reads the FairVision metadata CSV of each disease,
 `data/raw/fairvision/<disease>/metadata.csv`. Left of each subgroup panel, `N`

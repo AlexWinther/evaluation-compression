@@ -28,6 +28,7 @@ from active_testing_benchmark.reporting.statistics import MODEL_SEED
 from active_testing_benchmark.reporting.suite import (
     ANALYSIS_DIRNAME,
     DESIGN_KEYS,
+    SURROGATE_TIERS,
     ExperimentSuite,
     SuiteError,
     load_suite,
@@ -216,3 +217,159 @@ def seed_set_provenance(seed_set: SeedSet, n_boot: int, bootstrap_seed: int) -> 
             "levels": "model seeds, then repetitions within each drawn seed",
         },
     }
+
+
+@dataclass(frozen=True)
+class DiagnosticPanel:
+    """One panel of the diagnostics scatter: a method against the diagnostic that predicts it.
+
+    The diagnostic is measured on the tuning split before any label of the evaluation pool
+    is acquired, so a relation with the measured MSE ratio means it can tell in advance
+    whether the method will help. With `log_x` the diagnostic is itself a ratio and is
+    fitted and drawn on a log scale. With `identity_line` it predicts the MSE ratio itself.
+    """
+
+    method: str
+    diagnostic: str
+    axis_label: str
+    log_x: bool = False
+    identity_line: bool = False
+
+
+DIAGNOSTIC_PANELS = (
+    DiagnosticPanel(
+        method="KossenActiveTesting",
+        diagnostic="kossen_predicted_variance_ratio",
+        axis_label="Predicted variance ratio\n(tuning split)",
+        log_x=True,
+        identity_line=True,
+    ),
+    DiagnosticPanel(
+        method="PredictionPoweredActiveTesting",
+        diagnostic="ppat_proxy_correlation",
+        axis_label="Correlation of proxy loss\nand true loss (tuning split)",
+    ),
+    DiagnosticPanel(
+        method="ActiveSurrogateEstimator",
+        diagnostic="ase_relative_bias",
+        axis_label="Relative bias of the\nsurrogate risk (tuning split)",
+    ),
+)
+# Points of the grid on which the band of each fitted line is evaluated.
+FIT_GRID_POINTS = 50
+# A panel with fewer points has no fit and is left out of the scatter.
+MIN_FIT_POINTS = 3
+
+
+def diagnostic_points(
+    seed_set: SeedSet,
+    per_seed: pd.DataFrame,
+    panels: tuple[DiagnosticPanel, ...] = DIAGNOSTIC_PANELS,
+) -> pd.DataFrame:
+    """The diagnostic and the measured MSE ratio of every model seed, disease and tier.
+
+    `per_seed` is `per_seed_ratio_summary`. One row per panel method, model seed, disease
+    and surrogate tier with the columns `method`, `diagnostic` (its name), `MODEL_SEED`,
+    `disease`, `surrogate_tier`, `value` (the diagnostic of that seed's own surrogates) and
+    the seed's `geo_mean_ratio`, `lo` and `hi`. Rows without the diagnostic are left out.
+    """
+    diagnostics = statistics.with_predicted_variance_ratios(
+        across_seeds(seed_set, surrogate_diagnostics)
+    )
+    tiers = [
+        SURROGATE_TIERS.get((surrogate, proxy))
+        for surrogate, proxy in zip(diagnostics["surrogate_kind"], diagnostics["proxy_kind"])
+    ]
+    diagnostics = diagnostics.assign(surrogate_tier=tiers).dropna(subset=["surrogate_tier"])
+    keys = [MODEL_SEED, "disease", "surrogate_tier"]
+    frames = []
+    for panel in panels:
+        ratios = per_seed.loc[
+            per_seed["method"] == panel.method, [*keys, "geo_mean_ratio", "lo", "hi"]
+        ]
+        # A diagnostic that no run recorded gives the panel no points.
+        values = diagnostics.reindex(columns=[*keys, panel.diagnostic]).rename(
+            columns={panel.diagnostic: "value"}
+        )
+        merged = ratios.merge(values, on=keys).dropna(subset=["value"])
+        frames.append(merged.assign(method=panel.method, diagnostic=panel.diagnostic))
+    points = pd.concat(frames, ignore_index=True)
+    return points[["method", "diagnostic", *keys, "value", "geo_mean_ratio", "lo", "hi"]]
+
+
+def _line_and_correlation(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
+    """Slope and intercept of the least-squares line of y on x, and their correlation."""
+    slope, intercept = np.polyfit(x, y, 1)
+    return float(slope), float(intercept), float(np.corrcoef(x, y)[0, 1])
+
+
+def diagnostic_fits(
+    points: pd.DataFrame,
+    n_boot: int,
+    seed: int,
+    panels: tuple[DiagnosticPanel, ...] = DIAGNOSTIC_PANELS,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """A least-squares line of the log MSE ratio on each diagnostic, with bootstrap bands.
+
+    `points` is `diagnostic_points`. Each panel fits one line through all its points, the
+    log MSE ratio against the diagnostic (its log for a `log_x` panel). The intervals come
+    from a bootstrap over model seeds: a replicate draws seeds with replacement and takes
+    every point of a drawn seed, since the points of one seed share a model. The repetition
+    noise of each point is not resampled. It weakens the correlation that can be measured,
+    because part of the spread of the MSE ratios is noise that no diagnostic can predict.
+
+    Returns the fits, one row per panel with `method`, `diagnostic`, `n_points`, `slope`,
+    `intercept` and `correlation`, each of the last three with `_lo` and `_hi`. And the
+    bands, one row per panel and grid point with `method`, `value` (the diagnostic),
+    `fit`, `lo` and `hi` (MSE ratios). A panel with fewer than `MIN_FIT_POINTS` points has
+    no row in either.
+    """
+    rng = np.random.default_rng(seed)
+    fits, bands = [], []
+    for panel in panels:
+        in_panel = points[points["method"] == panel.method]
+        # A line needs at least three points to have a correlation worth reporting.
+        if len(in_panel) < MIN_FIT_POINTS:
+            continue
+        x = np.log(in_panel["value"].to_numpy()) if panel.log_x else in_panel["value"].to_numpy()
+        y = np.log(in_panel["geo_mean_ratio"].to_numpy())
+        model_seeds = in_panel[MODEL_SEED].to_numpy()
+        rows_of_seed = [np.flatnonzero(model_seeds == s) for s in np.unique(model_seeds)]
+        grid = np.linspace(x.min(), x.max(), FIT_GRID_POINTS)
+        slope, intercept, correlation = _line_and_correlation(x, y)
+        replicates = []
+        for _ in range(n_boot):
+            drawn = rng.integers(len(rows_of_seed), size=len(rows_of_seed))
+            rows = np.concatenate([rows_of_seed[position] for position in drawn])
+            replicates.append(_line_and_correlation(x[rows], y[rows]))
+        replicates = np.array(replicates)
+        intervals = {
+            name: statistics.percentile_interval(replicates[:, column])
+            for column, name in enumerate(("slope", "intercept", "correlation"))
+        }
+        fits.append(
+            {
+                "method": panel.method,
+                "diagnostic": panel.diagnostic,
+                "n_points": len(in_panel),
+                "slope": slope,
+                "intercept": intercept,
+                "correlation": correlation,
+                **{f"{name}_lo": float(lo) for name, (lo, _) in intervals.items()},
+                **{f"{name}_hi": float(hi) for name, (_, hi) in intervals.items()},
+            }
+        )
+        lines = replicates[:, [0]] * grid + replicates[:, [1]]
+        lo, hi = statistics.percentile_interval(lines)
+        bands.append(
+            pd.DataFrame(
+                {
+                    "method": panel.method,
+                    "value": np.exp(grid) if panel.log_x else grid,
+                    "fit": np.exp(slope * grid + intercept),
+                    "lo": np.exp(lo),
+                    "hi": np.exp(hi),
+                }
+            )
+        )
+    return pd.DataFrame(fits), pd.concat(bands, ignore_index=True)
