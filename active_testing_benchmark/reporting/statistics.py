@@ -851,40 +851,46 @@ def with_overall_significance(
 
 
 # The label allocation of Appendix C.3: how many labels each method spends inside each group
-# of `ALLOCATION_ATTRIBUTE` once `ALLOCATION_N_LABELS` labels are spent. It answers whether the
-# active methods starve small groups. One tier keeps the table small, and the expensive tier is
-# the one whose Kossen gain carries over to the subgroups (decided on 1 December 2026).
+# of `ALLOCATION_ATTRIBUTE` once `ALLOCATION_SHARE` of the evaluation pool is labelled. It
+# answers whether the active methods starve small groups. One tier keeps the table small, and
+# the expensive tier is the one whose Kossen gain carries over to the subgroups (decided on
+# 1 December 2026). The budget is a share of the pool, like the label budget and the budget
+# bands (ADR 0001 and 0002), so it carries over between protocols: 20% is 100 labels of the
+# development pool of 500 and 200 labels of the final pool of 1,000 (decided on 9 December
+# 2026, before the final runs).
 ALLOCATION_ATTRIBUTE = "race"
-ALLOCATION_N_LABELS = 100
+ALLOCATION_SHARE = 0.2
 ALLOCATION_TIER = "expensive"
 
 
 def label_allocation(
     curves: pd.DataFrame,
     attribute: str = ALLOCATION_ATTRIBUTE,
-    n_labels: int = ALLOCATION_N_LABELS,
+    share: float = ALLOCATION_SHARE,
     surrogate_tier: str = ALLOCATION_TIER,
 ) -> pd.DataFrame:
-    """Mean number of labels per reporting group of `attribute` once `n_labels` are spent.
+    """Mean labels per reporting group of `attribute` once `share` of the pool is labelled.
 
     `curves` comes from `suite.label_allocation_curves`, with `n_labels_<group>` and
     `pool_n_<group>` columns per reporting group `<attribute>=<value>`. Only the rows of
-    `surrogate_tier` at `n_labels` labels are used, and the counts are averaged over the
-    repetitions. Returns one row per disease, method and group with the columns `disease`,
-    `surrogate_tier`, `method`, `group`, `n_labels`, `mean_labels` and `pool_n` (mean group
-    size in a pool). Methods follow `ALL_METHODS` and groups the descending pool size.
-    Fails when no row of `surrogate_tier` has `n_labels` labels.
+    `surrogate_tier` whose number of labels is `share` of their pool size (rounded to whole
+    labels) are used, and the counts are averaged over the repetitions. Returns one row per
+    disease, method and group with the columns `disease`, `surrogate_tier`, `method`,
+    `group`, `n_labels`, `mean_labels` and `pool_n` (mean group size in a pool). Methods
+    follow `ALL_METHODS` and groups the descending pool size. Fails when no row of
+    `surrogate_tier` has that number of labels.
     """
     prefix = f"n_labels_{attribute}="
     groups = [
         column.removeprefix("n_labels_") for column in curves.columns if column.startswith(prefix)
     ]
+    n_labels_at_share = (share * curves["pool_size"]).round().astype(int)
     at_budget = curves[
-        (curves["surrogate_tier"] == surrogate_tier) & (curves["n_labels"] == n_labels)
+        (curves["surrogate_tier"] == surrogate_tier) & (curves["n_labels"] == n_labels_at_share)
     ]
     if at_budget.empty:
         raise ValueError(
-            f"No {surrogate_tier} tier rows at {n_labels} labels for the label allocation."
+            f"No {surrogate_tier} tier rows at {share:.0%} of the pool for the label allocation."
         )
     rows = []
     for disease, in_disease in at_budget.groupby("disease"):
@@ -901,7 +907,7 @@ def label_allocation(
                         "surrogate_tier": surrogate_tier,
                         "method": method,
                         "group": group,
-                        "n_labels": n_labels,
+                        "n_labels": int(in_method["n_labels"].iloc[0]),
                         "mean_labels": float(in_method[f"n_labels_{group}"].mean()),
                         "pool_n": float(pool_n[group]),
                     }
