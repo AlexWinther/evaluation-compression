@@ -1,4 +1,7 @@
-"""Write the tables and figures of an experiment suite to its analysis directory."""
+"""Write the tables and figures of an experiment suite to its analysis directory.
+
+The directory is one experiment suite or a multi-seed set of suites (`reporting.seed_set`).
+"""
 
 import argparse
 from pathlib import Path
@@ -13,11 +16,11 @@ from active_testing_benchmark.reporting import (
     outputs,
     pool_counts,
     rank_tests,
+    seed_set,
     statistics,
     tables,
 )
 from active_testing_benchmark.reporting.suite import (
-    ExperimentSuite,
     SuiteError,
     estimation_errors,
     label_allocation_curves,
@@ -109,8 +112,10 @@ def write_outputs(
     ).merge(diagnostics, on=statistics.RUN_KEYS, how="left")
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
-    written += write_subgroup_outputs(suite, counts, summary, n_boot, seed)
-    written += write_appendix_tables(suite, diagnostics)
+    subgroups = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
+    written += write_subgroup_outputs(suite.analysis_dir, subgroups, counts, summary, n_boot, seed)
+    allocation_curves = label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
+    written += write_appendix_tables(suite.analysis_dir, allocation_curves, diagnostics)
     written += loss_distribution.write_loss_distribution(suite)
     written += inspection_panel.write_inspection_panel(suite)
     written.append(outputs.write_provenance(suite.analysis_dir, provenance))
@@ -122,24 +127,119 @@ def write_outputs(
     return written
 
 
-def write_appendix_tables(suite: ExperimentSuite, diagnostics: pd.DataFrame) -> list[Path]:
+def write_seed_set_outputs(
+    set_dir: Path,
+    n_boot: int,
+    seed: int,
+    report_dir: Path | None = None,
+    fairvision_root: Path = FAIRVISION_ROOT,
+) -> list[Path]:
+    """Load the multi-seed set in `set_dir` and write its combined outputs. Returns their paths.
+
+    The outputs have the names and layouts of `write_outputs`, written to the analysis
+    directory of the set. Every MSE ratio is the geometric mean of the per-seed ratios, and
+    every interval and p-value comes from the two-level bootstrap over model seeds and
+    repetitions (`statistics.SeedBootstrap`). Three things differ from one suite:
+
+    - `per_seed_ratio_table` and `per_seed_model_table` list every model seed on its own.
+    - The oracle settings of the surrogate-quality figure come from the seeds that ran the
+      oracle sweeps, while its real surrogates combine every seed. The diagnostics are
+      averaged over the seeds (`seed_set.mean_surrogate_diagnostics`).
+    - The loss distribution and the manual inspection panel describe one model, so they
+      are written per seed by `write_outputs` on a seed's own suite directory, not here.
+    """
+    if report_dir is not None:
+        outputs.check_report_dir(report_dir)
+    seeds = seed_set.load_seed_set(set_dir)
+    analysis_dir = seeds.analysis_dir
+    # The suites share their diseases, evaluation source and pool size, so the first suite
+    # gives the expected pool counts of all of them.
+    counts = pool_counts.suite_pool_counts(seeds.suites[0], fairvision_root)
+    provenance = seed_set.seed_set_provenance(seeds, n_boot, seed)
+    print("\n".join(outputs.summary_lines(provenance, analysis_dir, report_dir)))
+    print(
+        f"  {len(seeds.seeds)} model seeds, oracle sweeps on {len(seeds.oracle_suites())} of them"
+    )
+
+    errors = seed_set.across_seeds(seeds, estimation_errors)
+    summary = statistics.geo_mean_ratio_summary(errors, n_boot, seed)
+    written = tables.write_table(
+        analysis_dir,
+        "ratio_table",
+        tables.ratio_table_latex(summary),
+        tables.ratio_table_csv(summary),
+    )
+    per_seed = seed_set.per_seed_ratio_summary(errors, n_boot, seed)
+    written += tables.write_table(
+        analysis_dir,
+        "per_seed_ratio_table",
+        tables.per_seed_ratio_table_latex(per_seed, summary),
+        per_seed,
+    )
+    models = seed_set.model_table(seeds)
+    written += tables.write_table(
+        analysis_dir, "per_seed_model_table", tables.model_table_latex(models), models
+    )
+    curves = statistics.ratio_curves(errors, n_boot, seed)
+    written += figures.write_ratio_figures(analysis_dir, summary, curves)
+    written += write_ase_and_rank_tests(analysis_dir, errors, n_boot, seed)
+    band_summary = statistics.band_ratio_summary(errors, n_boot=n_boot, seed=seed)
+    written += tables.write_table(
+        analysis_dir,
+        "band_ratio_table",
+        tables.band_ratio_table_latex(band_summary),
+        tables.ratio_table_csv(band_summary),
+    )
+    band_figure = figures.band_ratio_interval_plot(band_summary)
+    written += figures.save_figure(band_figure, analysis_dir, "band_ratio_intervals")
+
+    diagnostics = seed_set.mean_surrogate_diagnostics(seeds)
+    quality = statistics.surrogate_quality_summary(
+        seed_set.across_seeds(seeds, surrogate_quality_errors), n_boot=n_boot, seed=seed
+    ).merge(diagnostics, on=statistics.RUN_KEYS, how="left")
+    quality = statistics.with_predicted_variance_ratios(quality)
+    written += figures.write_surrogate_quality(analysis_dir, quality)
+
+    subgroups = seed_set.across_seeds(
+        seeds, lambda suite: subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
+    )
+    written += write_subgroup_outputs(analysis_dir, subgroups, counts, summary, n_boot, seed)
+    allocation_curves = seed_set.across_seeds(
+        seeds, lambda suite: label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
+    )
+    written += write_appendix_tables(analysis_dir, allocation_curves, diagnostics)
+    written.append(outputs.write_provenance(analysis_dir, provenance))
+    print(f"Wrote {len(written)} outputs to {analysis_dir}")
+    print(
+        "The loss distribution and the manual inspection panel describe one model. Write "
+        "them with `just report-results` on a seed's own suite directory."
+    )
+
+    if report_dir is not None:
+        copied = outputs.copy_to_report_dir(written, report_dir)
+        print(f"Copied {len(copied)} outputs to {report_dir}")
+    return written
+
+
+def write_appendix_tables(
+    analysis_dir: Path, allocation_curves: pd.DataFrame, diagnostics: pd.DataFrame
+) -> list[Path]:
     """Write the label allocation table (Appendix C.3) and the diagnostics table (C.4).
 
-    `diagnostics` is the table that `reporting.suite.surrogate_diagnostics` returns for
-    `suite`, with the variance gains as the benchmark records them.
+    `allocation_curves` come from `reporting.suite.label_allocation_curves` and
+    `diagnostics` from `reporting.suite.surrogate_diagnostics`, with the variance gains as
+    the benchmark records them. For a multi-seed set both combine every model seed.
     """
-    allocation = statistics.label_allocation(
-        label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
-    )
+    allocation = statistics.label_allocation(allocation_curves)
     written = tables.write_table(
-        suite.analysis_dir,
+        analysis_dir,
         "allocation_table",
         tables.allocation_table_latex(allocation),
         allocation,
     )
     diagnostics_frame = tables.diagnostics_table_csv(diagnostics)
     written += tables.write_table(
-        suite.analysis_dir,
+        analysis_dir,
         "diagnostics_table",
         tables.diagnostics_table_latex(diagnostics_frame),
         diagnostics_frame,
@@ -148,7 +248,8 @@ def write_appendix_tables(suite: ExperimentSuite, diagnostics: pd.DataFrame) -> 
 
 
 def write_subgroup_outputs(
-    suite: ExperimentSuite,
+    analysis_dir: Path,
+    curves: pd.DataFrame,
     counts: pd.DataFrame,
     overall_summary: pd.DataFrame,
     n_boot: int,
@@ -156,12 +257,12 @@ def write_subgroup_outputs(
 ) -> list[Path]:
     """Write `subgroup_ratio_summary_<method>.csv` and `subgroup_ratio_intervals_<method>`.
 
-    `counts` are the expected pool counts of `pool_counts.suite_pool_counts`, shown in the
+    `curves` come from `reporting.suite.subgroup_curves`, for one suite or stacked over the
+    model seeds of a multi-seed set. `counts` are the expected pool counts of `pool_counts.suite_pool_counts`, shown in the
     figures next to each group. `overall_summary` is the overall analysis of
     `statistics.geo_mean_ratio_summary`, whose Holm-adjusted p-value of each method marks
     the overall risk row (`statistics.with_overall_significance`).
     """
-    curves = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     written = []
     for name, method in SUBGROUP_METHODS.items():
         summary = statistics.with_overall_significance(
@@ -169,12 +270,12 @@ def write_subgroup_outputs(
             overall_summary,
             method,
         )
-        csv_path = suite.analysis_dir / f"subgroup_ratio_summary_{name}.csv"
+        csv_path = analysis_dir / f"subgroup_ratio_summary_{name}.csv"
         summary.to_csv(csv_path, index=False)
         written.append(csv_path)
         written += figures.save_figure(
             figures.subgroup_ratio_interval_plot(summary, counts),
-            suite.analysis_dir,
+            analysis_dir,
             f"subgroup_ratio_intervals_{name}",
         )
     return written
@@ -182,7 +283,11 @@ def write_subgroup_outputs(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("suite_dir", type=Path, help="Experiment suite (results) directory")
+    parser.add_argument(
+        "suite_dir",
+        type=Path,
+        help="Results directory of one experiment suite, or of a multi-seed set of suites",
+    )
     parser.add_argument(
         "--report-dir",
         type=Path,
@@ -216,10 +321,10 @@ def main(argv: list[str] | None = None) -> None:
         help=f"Bootstrap seed (default {statistics.BOOTSTRAP_SEED})",
     )
     args = parser.parse_args(argv)
+    # A multi-seed set holds a seeds.json and gets the combined analysis over its seeds.
+    write = write_seed_set_outputs if seed_set.is_seed_set(args.suite_dir) else write_outputs
     try:
-        write_outputs(
-            args.suite_dir, args.n_boot, args.seed, args.report_dir, args.fairvision_root
-        )
+        write(args.suite_dir, args.n_boot, args.seed, args.report_dir, args.fairvision_root)
     except SuiteError as error:
         raise SystemExit(f"error: {error}") from error
 

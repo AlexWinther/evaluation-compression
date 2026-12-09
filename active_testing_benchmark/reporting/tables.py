@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
@@ -264,6 +265,114 @@ def diagnostics_table_latex(frame: pd.DataFrame) -> str:
             for tier in TIERS
         ]
         lines.append(label + " & " + " & ".join(entries) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines) + "\n"
+
+
+# Columns of the per-seed ratio table: the surrogate methods of each tier, by short name.
+PER_SEED_METHODS = SURROGATE_METHODS
+
+
+def per_seed_ratio_table_latex(
+    per_seed: pd.DataFrame, pooled: pd.DataFrame, alpha: float = ALPHA
+) -> str:
+    """Model seeds (rows) by disease, surrogate tier and surrogate method as a tabular.
+
+    `per_seed` is `seed_set.per_seed_ratio_summary` and `pooled` the combined
+    `statistics.geo_mean_ratio_summary` of the same set. Each cell is the geometric-mean MSE
+    ratio of one model seed, without its interval, which is in the CSV. A ratio whose own
+    95% interval lies below one is bold and one whose interval lies above one is marked with
+    a dagger. These marks are not adjusted for multiple comparisons. The seeds are numbered
+    in the order of the set. The last row repeats the pooled ratio of the ratio table, with
+    the marks of that table, which are Holm-adjusted at `alpha`.
+    """
+    diseases = [disease for disease in DISEASE_LABELS if disease in set(per_seed["disease"])]
+    columns = [
+        (d, tier, method) for d in diseases for tier in TIERS for method in PER_SEED_METHODS
+    ]
+    keys = ["disease", "surrogate_tier", "method"]
+
+    def entries(summary: pd.DataFrame) -> list[str]:
+        """The cells of one table row, from a summary with a `direction` column."""
+        rows = {tuple(row[keys]): row for _, row in summary.iterrows()}
+        cells = []
+        for column in columns:
+            if column not in rows:
+                cells.append("--")
+                continue
+            cells.append(_latex_cell(rows[column]))
+        return cells
+
+    # A seed's own interval marks its cells, the Holm-adjusted p-value the pooled row.
+    own_direction = np.select(
+        [per_seed["hi"] < 1, per_seed["lo"] > 1], ["better", "worse"], default=""
+    )
+    per_seed = per_seed.assign(
+        text=per_seed["geo_mean_ratio"].map("{:.2f}".format), direction=own_direction
+    )
+    pooled = pooled.assign(
+        text=pooled["geo_mean_ratio"].map("{:.2f}".format),
+        direction=significance_direction(pooled, alpha),
+    )
+
+    n_methods, n_tiers = len(PER_SEED_METHODS), len(TIERS)
+    disease_spans = [
+        rf"\multicolumn{{{n_methods * n_tiers}}}{{c}}{{{DISEASE_LABELS[d]}}}" for d in diseases
+    ]
+    tier_spans = [
+        rf"\multicolumn{{{n_methods}}}{{c}}{{{TIER_LABELS[tier]}}}"
+        for _ in diseases
+        for tier in TIERS
+    ]
+    tier_rules = [
+        rf"\cmidrule(lr){{{2 + i * n_methods}-{1 + (i + 1) * n_methods}}}"
+        for i in range(len(diseases) * n_tiers)
+    ]
+    lines = [
+        rf"\begin{{tabular}}{{l{'c' * len(columns)}}}",
+        r"\toprule",
+        " & " + " & ".join(disease_spans) + r" \\",
+        " & " + " & ".join(tier_spans) + r" \\",
+        " ".join(tier_rules),
+        "Model & " + " & ".join(METHOD_LABELS[method] for _, _, method in columns) + r" \\",
+        r"\midrule",
+    ]
+    for number, (_, in_seed) in enumerate(per_seed.groupby("model_seed", sort=False), start=1):
+        lines.append(f"{number} & " + " & ".join(entries(in_seed)) + r" \\")
+    lines += [
+        r"\midrule",
+        "Pooled & " + " & ".join(entries(pooled)) + r" \\",
+        r"\bottomrule",
+        r"\end{tabular}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def model_table_latex(models: pd.DataFrame) -> str:
+    """Model seeds (rows) by disease: selected epoch, risk and AUC of the model under test.
+
+    `models` is `seed_set.model_table`. The risk is the cross-entropy loss on the evaluation
+    source, which is the quantity the benchmark estimates. The seeds are numbered in the
+    order of the set, as in `per_seed_ratio_table_latex`.
+    """
+    diseases = [disease for disease in DISEASE_LABELS if disease in set(models["disease"])]
+    spans = [rf"\multicolumn{{3}}{{c}}{{{DISEASE_LABELS[d]}}}" for d in diseases]
+    rules = [rf"\cmidrule(lr){{{2 + 3 * i}-{4 + 3 * i}}}" for i in range(len(diseases))]
+    lines = [
+        rf"\begin{{tabular}}{{l{'ccc' * len(diseases)}}}",
+        r"\toprule",
+        " & " + " & ".join(spans) + r" \\",
+        " ".join(rules),
+        "Model & " + " & ".join(["Epoch", "Risk", "AUC"] * len(diseases)) + r" \\",
+        r"\midrule",
+    ]
+    for number, (_, in_seed) in enumerate(models.groupby("model_seed", sort=False), start=1):
+        by_disease = in_seed.set_index("disease")
+        cells = []
+        for disease in diseases:
+            row = by_disease.loc[disease]
+            cells += [f"{int(row['selected_epoch'])}", f"{row['loss']:.3f}", f"{row['auc']:.3f}"]
+        lines.append(f"{number} & " + " & ".join(cells) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines) + "\n"
 
