@@ -2379,8 +2379,9 @@ def test_matched_label_counts_keep_the_costly_share_and_add_up_by_largest_remain
     assert gradability.matched_label_counts(costly, 7).to_dict() == {0: 3, 1: 4}
 
 
-def test_blind_selection_matches_the_labels_with_correct_images_and_shuffles_them():
-    # The 50 errors (30 positives, 20 negatives) are the costly set.
+def test_blind_selection_matches_the_labels_from_the_cheaper_half_and_shuffles_them():
+    # The 50 errors (30 positives, 20 negatives) are the costly set. The cheaper half of each
+    # label is made of correct images only (35 of 70 positives, 30 of 60 negatives).
     table = labelled_losses({1: 30, 0: 20}, {1: 40, 0: 40})
 
     selection = gradability.blind_selection(table, seed=3)
@@ -2401,8 +2402,9 @@ def test_blind_selection_matches_the_labels_with_correct_images_and_shuffles_the
     assert list(other["sample_id"]) != list(selection["sample_id"])
 
 
-def test_blind_selection_fails_and_names_the_shortfall_when_correct_positives_are_too_few():
-    # As on DR: every costly image is a positive, and only 9 positives are classified right.
+def test_blind_selection_fails_and_names_the_shortfall_when_cheap_positives_are_too_few():
+    # As on DR: every costly image is a positive. Of the 59 positives the cheaper 29 are the
+    # 9 correct ones and 20 errors that are all costly, so 9 positives are eligible.
     table = labelled_losses({1: 50}, {1: 9, 0: 100})
 
     with pytest.raises(gradability.GradabilityError) as error:
@@ -2411,7 +2413,7 @@ def test_blind_selection_fails_and_names_the_shortfall_when_correct_positives_ar
     message = str(error.value)
     assert "short of 41 images of label 1" in message
     assert "label 1: 50 of the 50 costly images (100%), the contrast set needs 50 and 9" in message
-    assert "label 0: 0 of the 50 costly images (0%), the contrast set needs 0 and 100" in message
+    assert "label 0: 0 of the 50 costly images (0%), the contrast set needs 0 and 50" in message
     assert "The largest contrast set that matches is 9 images" in message
     # An explicitly smaller contrast set is drawn.
     selection = gradability.blind_selection(table, n_contrast=9)

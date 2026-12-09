@@ -11,9 +11,10 @@ The count compares two sets of images of one disease of a multi-seed set:
 
 - The costly set: the `N_COSTLY` images with the highest loss averaged over the model seeds
   (`loss_distribution.mean_loss_table`).
-- The contrast set: `N_CONTRAST` correctly classified images outside the costly set, drawn
-  at random with the costly set's share of each label. Matching the labels keeps the signs
-  of disease from telling the sets apart, since the costly set is mostly positives on DR.
+- The contrast set: `N_CONTRAST` images outside the costly set, drawn at random from the
+  cheaper half of each label (`in_cheaper_half`), with the costly set's share of each label.
+  Matching the labels keeps the signs of disease from telling the sets apart, since the
+  costly set is mostly positives on DR.
 
 `build_rating_page` shuffles the two sets into one self-contained HTML page that shows every
 image under an anonymous ID only, with no sample ID, loss, label or set. The page keeps the
@@ -57,7 +58,7 @@ from active_testing_benchmark.reporting.loss_distribution import (
 # Size of the costly set: the images with the highest loss averaged over the models. It is
 # the number of costliest images the loss-concentration numbers cite.
 N_COSTLY = COSTLIEST_N
-# Size of the contrast set of correctly classified images.
+# Size of the contrast set, drawn from the cheaper half of each label.
 N_CONTRAST = 50
 # Seed of the draw of the contrast set and of the shuffle of the page, recorded in the
 # selection file so the page can be rebuilt exactly.
@@ -116,17 +117,25 @@ def seed_set_loss_tables(set_dir: Path, disease: str) -> list[pd.DataFrame]:
     return [read_per_image_losses(path) for path in paths]
 
 
-def correctly_classified(table: pd.DataFrame) -> pd.Series:
-    """Whether each image of a `mean_loss_table` is correctly classified, by image.
+def in_cheaper_half(table: pd.DataFrame) -> pd.Series:
+    """Whether each image of a `mean_loss_table` is in the cheaper half of its label.
 
-    With several models an image is called correctly classified when the class with the
-    highest probability averaged over the models is its true label, which is the `predicted`
-    column of `mean_loss_table`. This is the prediction of the models' average, the same
-    average whose loss ranks the costly set, so both sets are defined on one summary of the
-    models. A stricter rule, that every model is right, leaves too few positives on DR (2 on
-    the development rehearsal), and a rule based on one seed would depend on which seed.
+    Within each label the images are ordered by their loss averaged over the models, ties in
+    table order, and the first `n // 2` of a label's `n` images are its cheaper half. The
+    contrast set is drawn at random from these images, outside the costly set.
+
+    Why not "correctly classified" (decided on 9 December 2026): on DR every one of the
+    costliest images is a positive the models miss, and the models classify almost no
+    positives correctly (9 of 83 on the development rehearsal), so a label-matched contrast
+    of correct images cannot be drawn. Comparing the costliest images with the cheaper half
+    of the same label asks the question the count is for, whether a high loss goes with an
+    ungradable image, without depending on the 0.5 decision threshold. The draw is random
+    within the cheaper half, not the lowest-loss images, so that the contrast is not made of
+    the clearest images only.
     """
-    return table["predicted"] == table["label"]
+    loss_rank = table.groupby("label")["loss"].rank(method="first")
+    label_size = table.groupby("label")["loss"].transform("size")
+    return loss_rank <= label_size // 2
 
 
 def matched_label_counts(costly_labels: pd.Series, size: int) -> pd.Series:
@@ -145,10 +154,10 @@ def matched_label_counts(costly_labels: pd.Series, size: int) -> pd.Series:
 
 @dataclass(frozen=True)
 class Feasibility:
-    """Whether a contrast set can match the costly set's labels with correct images.
+    """Whether a contrast set can match the costly set's labels with eligible images.
 
     `needed` and `available` give, per label, the contrast images the match needs and the
-    correctly classified images outside the costly set. `largest_size` is the largest
+    eligible images, those outside the costly set in the cheaper half of their label. `largest_size` is the largest
     contrast set, at most the requested size, that the available images can match.
     """
 
@@ -174,18 +183,16 @@ class Feasibility:
             lines.append(
                 f"  label {label}: {count} of the {n_costly} costly images "
                 f"({count / n_costly:.0%}), the contrast set needs "
-                f"{self.needed.get(label, 0)} and {self.available.get(label, 0)} correctly "
-                "classified images are available"
+                f"{self.needed.get(label, 0)} and {self.available.get(label, 0)} eligible "
+                "images (outside the costly set, in the cheaper half of the label) are available"
             )
         return lines
 
 
 def contrast_feasibility(table: pd.DataFrame, costly: pd.Index, size: int) -> Feasibility:
-    """Check whether `size` correct images outside `costly` can match the costly labels."""
-    candidates = table.drop(index=costly)
-    available = (
-        candidates.loc[correctly_classified(candidates), "label"].value_counts().sort_index()
-    )
+    """Check whether `size` eligible images outside `costly` can match the costly labels."""
+    candidates = table[in_cheaper_half(table)].drop(index=costly, errors="ignore")
+    available = candidates["label"].value_counts().sort_index()
     costly_labels = table.loc[costly, "label"]
 
     def fits(n: int) -> bool:
@@ -207,9 +214,9 @@ def blind_selection(
     """The costly and contrast images of one `mean_loss_table`, shuffled for blind rating.
 
     The costly set is the `n_costly` images with the highest mean loss. The contrast set is
-    drawn without replacement from the correctly classified images outside it
-    (`correctly_classified`), label by label in the counts of `matched_label_counts`. When
-    there are too few correct images of a label, this raises `GradabilityError` with the
+    drawn without replacement from the images outside it in the cheaper half of their label
+    (`in_cheaper_half`), label by label in the counts of `matched_label_counts`. When there
+    are too few eligible images of a label, this raises `GradabilityError` with the
     shortfall instead of falling back to another rule, so the author decides what to do.
 
     One generator seeded with `seed` draws the contrast set and then shuffles the images.
@@ -226,14 +233,13 @@ def blind_selection(
         )
         raise GradabilityError(
             f"The contrast set of {n_contrast} images cannot match the label share of the "
-            f"{len(costly)} costly images with correctly classified images: it is short of "
+            f"{len(costly)} costly images with eligible images: it is short of "
             f"{short}.\n"
             + "\n".join(feasibility.lines())
             + f"\nThe largest contrast set that matches is {feasibility.largest_size} images. "
             "Choose a contrast size explicitly (--contrast-size) or change the design."
         )
-    candidates = table.drop(index=costly)
-    candidates = candidates[correctly_classified(candidates)]
+    candidates = table[in_cheaper_half(table)].drop(index=costly, errors="ignore")
     contrast = []
     for label, count in feasibility.needed.items():
         pool = candidates.index[candidates["label"] == label]
@@ -360,10 +366,11 @@ def build_rating_page(
         "n_contrast": n_contrast,
         "definition": definition,
         "costly_rule": "highest loss averaged over the model seeds",
-        "correct_rule": "class with the highest mean probability over the models is the label",
+        "contrast_rule": "random draw, outside the costly set, from the cheaper half of each "
+        "label by the loss averaged over the model seeds",
         "costly_label_counts": count_dict(feasibility.costly_labels.value_counts()),
         "contrast_label_counts": count_dict(feasibility.needed),
-        "correct_available_label_counts": count_dict(feasibility.available),
+        "eligible_available_label_counts": count_dict(feasibility.available),
     }
     selection_path.write_text(json.dumps(record, indent=2) + "\n")
     return [page_path, key_path, selection_path]
