@@ -1759,7 +1759,15 @@ def test_summary_over_model_seeds_is_the_geometric_mean_of_the_per_seed_ratios()
     )
     assert per_seed.loc[(7, "cheap"), "geo_mean_ratio"] == pytest.approx(0.5)
     assert per_seed.loc[(9, "expensive"), ["lo", "hi"]].to_numpy() == pytest.approx(0.8)
-    assert "p_holm" not in per_seed.columns
+    # Each seed is Holm-adjusted on its own: Kossen in two tiers and one stratified method.
+    unadjusted = statistics.geo_mean_ratio_summary(
+        errors[errors[statistics.MODEL_SEED] == 7].drop(columns=statistics.MODEL_SEED),
+        n_boot=50,
+        seed=0,
+    )
+    assert sorted(per_seed.loc[7, "p_holm"]) == pytest.approx(
+        sorted(unadjusted.loc[unadjusted["method"] == "KossenActiveTesting", "p_holm"])
+    )
 
 
 def test_one_model_seed_gives_the_ratio_and_interval_of_its_suite():
