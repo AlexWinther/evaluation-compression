@@ -105,9 +105,9 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
 
     The FairVision metadata of the disease is written next to the suite directory as well.
 
-    Four repetitions at budgets 50 and 100 of a pool of 200. Uniform and the stratified methods
-    draw their errors from the disease seed alone, so they agree between the surrogate tiers as
-    they do in a real suite. Stratified rows also appear for a second attribute, which reporting ignores.
+    Four repetitions at budgets 50 and 100 of a pool of 250 (20% and 40%). Uniform and the
+    stratified methods draw their errors from the disease seed alone, so they agree between the
+    surrogate tiers as they do in a real suite. Stratified rows also appear for a second attribute, which reporting ignores.
     `race_labels` gives the labels of Black patients, which differ between the stratifications.
     """
     configuration = {
@@ -117,7 +117,7 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
         "oracle_noise": oracle_noise,
         "seed": SEEDS[disease],
         "repetitions": 4,
-        "pool_size": 200,
+        "pool_size": 250,
         "budget": 100,
         "pool_sampling": "class_stratified",
         "experiment": "AT_dev",
@@ -143,7 +143,7 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
                             "risk_objective": "unweighted_cross_entropy",
                             "repetition": repetition,
                             "seed": configuration["seed"],
-                            "pool_size": 200,
+                            "pool_size": 250,
                             "reference_risk": 0.5,
                             # One subgroup with more than 15 labels at every budget.
                             "risk gender=female": 0.4 + rng.normal(scale=0.1),
@@ -153,7 +153,7 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
                             # Race groups with labels only, so no subgroup risk.
                             "n_labels_race=white": n_labels - black,
                             "n_labels_race=black": black,
-                            "pool_n_race=white": 150,
+                            "pool_n_race=white": 200,
                             "pool_n_race=black": 50,
                         }
                     )
@@ -202,7 +202,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
     band_latex = (suite_dir / "analysis" / "band_ratio_table.tex").read_text()
     assert band_latex.startswith(r"\begin{tabular}")
     band_table = pd.read_csv(suite_dir / "analysis" / "band_ratio_table.csv")
-    # The budget shares 0.25 and 0.5 fall in two of the three bands.
+    # The budget shares 0.2 and 0.4 fall in two of the three bands.
     assert set(band_table["band"]) == {"11-25%", "26-50%"}
     assert len(band_table) == 2 * len(table)
     figures = (
@@ -292,15 +292,16 @@ def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_setti
 
     analysis = suite_dir / "analysis"
     allocation = pd.read_csv(analysis / "allocation_table.csv")
-    assert set(allocation["n_labels"]) == {100}
+    # 20% of the pool of 250 is the budget of 50 labels.
+    assert set(allocation["n_labels"]) == {50}
     assert set(allocation["surrogate_tier"]) == {"expensive"}
     black = allocation[allocation["group"] == "race=black"].set_index(["disease", "method"])
     # Six methods per disease. The stratified methods are those stratified on race, which
-    # give Black patients half of the 100 labels, and every other method gives them a quarter.
+    # give Black patients half of the 50 labels, and every other method a quarter, rounded down.
     assert len(black) == 2 * 6
     for disease in SEEDS:
-        assert black.loc[(disease, "UniformSampleMean"), "mean_labels"] == 25
-        assert black.loc[(disease, "StratifiedSampleMeanBalanced"), "mean_labels"] == 50
+        assert black.loc[(disease, "UniformSampleMean"), "mean_labels"] == 12
+        assert black.loc[(disease, "StratifiedSampleMeanBalanced"), "mean_labels"] == 25
     assert (analysis / "allocation_table.tex").read_text().startswith(r"\begin{tabular}")
 
     diagnostics = pd.read_csv(analysis / "diagnostics_table.csv")
@@ -942,8 +943,8 @@ def test_subgroup_group_labels_capitalize_the_group_like_the_tables():
     assert figures._group_label(statistics.OVERALL_GROUP) == statistics.OVERALL_GROUP
 
 
-# Labels per race group (White, Black, Asian) at 100 labels in the expensive tier, for the
-# two repetitions of `allocation_curves`.
+# Labels per race group (White, Black, Asian) at 20% of the pool (100 of 500 labels) in the
+# expensive tier, for the two repetitions of `allocation_curves`.
 EXPENSIVE_ALLOCATION_AT_100 = {
     "UniformSampleMean": ((76, 16, 8), (74, 18, 8)),
     "KossenActiveTesting": ((74, 20, 6), (70, 22, 8)),
@@ -951,23 +952,30 @@ EXPENSIVE_ALLOCATION_AT_100 = {
 }
 
 
-def allocation_curves():
+def allocation_curves(pool_size: int = 500):
     """Race allocation curves of DR, as `suite.label_allocation_curves` returns them.
 
-    Two repetitions in both tiers at 50 and 100 labels, in a pool of 70 White, 20 Black and
-    10 Asian patients. At 100 labels in the expensive tier the counts are those of
-    `EXPENSIVE_ALLOCATION_AT_100`. Everywhere else every group has 10 labels, so a table that
-    read the cheap tier or the budget of 50 labels would show other numbers.
+    Two repetitions in both tiers at 10% and 20% of a pool of `pool_size` patients, 70% of
+    them White, 20% Black and 10% Asian. At 20% in the expensive tier the counts of a pool of
+    500 are those of `EXPENSIVE_ALLOCATION_AT_100`, and they scale with the pool size.
+    Everywhere else every group has a third of the labels, so a table that read the cheap
+    tier or the budget of 10% would show other numbers.
     """
     groups = ("race=white", "race=black", "race=asian")
-    pool = dict(zip(groups, (70, 20, 10)))
+    pool = dict(zip(groups, (0.7 * pool_size, 0.2 * pool_size, 0.1 * pool_size)))
+    scale = pool_size / 500
     rows = []
     for tier in ("cheap", "expensive"):
         for method, repetitions in EXPENSIVE_ALLOCATION_AT_100.items():
             for repetition, counts_at_100 in enumerate(repetitions, start=1):
-                for n_labels in (50, 100):
-                    at_100 = tier == "expensive" and n_labels == 100
-                    counts = counts_at_100 if at_100 else (10, 10, 10)
+                for share in (0.1, 0.2):
+                    n_labels = round(share * pool_size)
+                    at_20 = tier == "expensive" and share == 0.2
+                    counts = (
+                        tuple(scale * count for count in counts_at_100)
+                        if at_20
+                        else (n_labels / 3,) * 3
+                    )
                     rows.append(
                         {
                             "disease": "dr",
@@ -975,7 +983,7 @@ def allocation_curves():
                             "method": method,
                             "repetition": repetition,
                             "n_labels": n_labels,
-                            "pool_size": 100,
+                            "pool_size": pool_size,
                             **{f"n_labels_{g}": count for g, count in zip(groups, counts)},
                             **{f"pool_n_{g}": size for g, size in pool.items()},
                         }
@@ -983,7 +991,7 @@ def allocation_curves():
     return pd.DataFrame(rows)
 
 
-def test_label_allocation_averages_the_labels_per_group_at_100_labels_in_the_expensive_tier():
+def test_label_allocation_averages_the_labels_per_group_at_20_percent_in_the_expensive_tier():
     allocation = statistics.label_allocation(allocation_curves(), "race")
 
     rows = allocation.set_index(["method", "group"])["mean_labels"]
@@ -996,7 +1004,7 @@ def test_label_allocation_averages_the_labels_per_group_at_100_labels_in_the_exp
     assert rows[("KossenActiveTesting", "race=asian")] == pytest.approx(7)
     assert rows[("StratifiedSampleMeanBalanced", "race=asian")] == pytest.approx(33.5)
     pool_n = allocation.set_index(["method", "group"])["pool_n"]
-    assert pool_n[("KossenActiveTesting", "race=white")] == pytest.approx(70)
+    assert pool_n[("KossenActiveTesting", "race=white")] == pytest.approx(350)
     # Uniform first, then the order of the ratio table, and the groups by pool size.
     assert list(allocation["method"].unique()) == [
         "UniformSampleMean",
@@ -1006,9 +1014,19 @@ def test_label_allocation_averages_the_labels_per_group_at_100_labels_in_the_exp
     assert list(allocation["group"].unique()) == ["race=white", "race=black", "race=asian"]
 
 
-def test_label_allocation_fails_without_rows_at_the_label_count():
-    with pytest.raises(ValueError, match="No expensive tier rows at 80 labels"):
-        statistics.label_allocation(allocation_curves(), "race", n_labels=80)
+def test_label_allocation_reads_the_same_share_of_a_larger_pool():
+    # The final protocol's pool of 1,000 images: 20% is 200 labels, not the 100 of development.
+    allocation = statistics.label_allocation(allocation_curves(pool_size=1000), "race")
+
+    rows = allocation.set_index(["method", "group"])["mean_labels"]
+    assert set(allocation["n_labels"]) == {200}
+    assert rows[("UniformSampleMean", "race=white")] == pytest.approx(150)
+    assert rows[("StratifiedSampleMeanBalanced", "race=asian")] == pytest.approx(67)
+
+
+def test_label_allocation_fails_without_rows_at_the_share():
+    with pytest.raises(ValueError, match="No expensive tier rows at 16% of the pool"):
+        statistics.label_allocation(allocation_curves(), "race", share=0.16)
 
 
 def test_allocation_table_has_a_row_per_method_and_a_column_per_disease_and_group():
@@ -1370,12 +1388,11 @@ def test_suite_pool_counts_use_the_evaluation_split_and_pool_size_of_each_diseas
     counts = pool_counts.suite_pool_counts(suite, fairvision_root(suite_dir))
 
     overall = counts[counts["group"] == statistics.OVERALL_GROUP].set_index("disease")
-    # A pool of 200 from the 100 positives and 300 negatives of the validation split holds 50
-    # positives. The test split, which has only positives, is not read.
-    assert overall[["n", "pos"]].to_dict("index") == {
-        "dr": {"n": 200, "pos": 50},
-        "glaucoma": {"n": 200, "pos": 50},
-    }
+    # A pool of 250 from the 100 positives and 300 negatives of the validation split holds
+    # 62.5 positives in expectation, 62 after the tie goes to the negatives. The test split,
+    # which has only positives, is not read.
+    for disease in ("dr", "glaucoma"):
+        assert overall.loc[disease, ["n", "pos"]].tolist() == pytest.approx([250, 62])
     assert {"gender=female", "race=asian"} <= set(counts["group"])
 
 
