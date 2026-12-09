@@ -22,6 +22,7 @@ from active_testing_benchmark.reporting import (
     loss_distribution,
     pool_counts,
     rank_tests,
+    replay_mechanism,
     seed_set,
     statistics,
     tables,
@@ -2180,3 +2181,144 @@ def test_exact_denominator_check_swaps_uniforms_mse_for_its_exact_value_per_seed
     assert (first_band["seed_min"], first_band["seed_max"]) == pytest.approx((0.5, 1.0))
     latex = uniform_exact.uniform_exact_table_latex(factors)
     assert r"1-10\% & 0.71 [0.50, 1.00] \\" in latex
+
+
+def synthetic_replay(expected_on_top=0.5):
+    """Replay tables of two pools of 20 images, in the columns of `replay_mechanism`.
+
+    Image 0 of each pool has loss 10 and the others 0.1, so it alone is the costliest 5% and
+    holds 10 / 11.9 of the pool's loss. The surrogate expects `expected_on_top` on it. Kossen's
+    first proposal gives it 0.1 (twice uniform), PPAT's gives it 0.05 (uniform). Each method
+    acquires four labels. Kossen draws image 0 first in pool 1 and third in pool 2, PPAT
+    never. PPAT draws uniformly, so its LURE weights are all 1.
+    """
+    pool_rows = []
+    for repetition in (1, 2):
+        for position in range(20):
+            pool_rows.append(
+                {
+                    "repetition": repetition,
+                    "pool_position": position,
+                    "source_position": 20 * (repetition - 1) + position,
+                    "sample_id": f"{20 * (repetition - 1) + position:05d}",
+                    "label": int(position == 0),
+                    "loss": 10.0 if position == 0 else 0.1,
+                    "surrogate_expected_loss": expected_on_top if position == 0 else 0.2,
+                    "first_proposal_kossen": 0.1 if position == 0 else 0.9 / 19,
+                    "first_proposal_ppat": 0.05,
+                }
+            )
+    uniform = [1 / 20, 1 / 19, 1 / 18, 1 / 17]
+    draws = {
+        ("KossenActiveTesting", 1): ([0, 1, 2, 3], [0.1, 0.01, 0.05, 0.05]),
+        ("KossenActiveTesting", 2): ([5, 6, 0, 7], [0.05, 0.02, 0.05, 0.05]),
+        ("PredictionPoweredActiveTesting", 1): ([1, 2, 3, 4], uniform),
+        ("PredictionPoweredActiveTesting", 2): ([1, 2, 3, 4], uniform),
+    }
+    acquisition_rows = []
+    for (method, repetition), (positions, probabilities) in draws.items():
+        for order, (position, probability) in enumerate(zip(positions, probabilities), start=1):
+            acquisition_rows.append(
+                {
+                    "repetition": repetition,
+                    "method": method,
+                    "replay": 0,
+                    "method_seed": 7 + repetition - 1,
+                    "step": (order + 1) // 2,
+                    "order": order,
+                    "pool_position": position,
+                    "source_position": 20 * (repetition - 1) + position,
+                    "selection_probability": probability,
+                    "loss": 10.0 if position == 0 else 0.1,
+                    "risk": 0.6,
+                }
+            )
+    return pd.DataFrame(acquisition_rows), pd.DataFrame(pool_rows)
+
+
+def write_synthetic_replay(suite_dir, disease, expected_on_top=0.5):
+    acquisitions, pools = synthetic_replay(expected_on_top)
+    acquisitions.to_csv(replay_mechanism.replay_acquisitions_path(suite_dir, disease), index=False)
+    pools.to_csv(replay_mechanism.replay_pools_path(suite_dir, disease), index=False)
+
+
+def test_lure_weights_match_the_weights_of_the_estimators():
+    from active_testing_benchmark.active_testing.sota import _compute_lure_weights
+
+    q = np.array([0.1, 0.01, 0.2, 0.05])
+    for horizon in (1, 2, 4):
+        np.testing.assert_allclose(
+            replay_mechanism.lure_weights(20, q, horizon),
+            _compute_lure_weights(20, q[:horizon], horizon),
+        )
+    # A uniform draw without replacement has weight 1, and so does every label of a full pool.
+    uniform = 1 / (20 - np.arange(4))
+    np.testing.assert_allclose(replay_mechanism.lure_weights(20, uniform, 4), 1.0)
+    np.testing.assert_allclose(replay_mechanism.lure_weights(4, q, 4), 1.0)
+    with pytest.raises(ValueError, match="Need 5"):
+        replay_mechanism.lure_weights(20, q, 5)
+
+
+def test_replay_metrics_describe_how_each_method_treats_the_costliest_images():
+    acquisitions, pools = synthetic_replay()
+
+    flags = replay_mechanism.costliest_flags(pools)
+    assert flags.sum() == 2
+    assert list(pools.loc[flags, "pool_position"]) == [0, 0]
+    metrics = replay_mechanism.mechanism_metrics(acquisitions, pools).set_index(
+        ["method", "metric"]
+    )["value"]
+
+    kossen, ppat = "KossenActiveTesting", "PredictionPoweredActiveTesting"
+    assert metrics[kossen, "top_proposal_over_uniform"] == pytest.approx(2.0)
+    assert metrics[ppat, "top_proposal_over_uniform"] == pytest.approx(1.0)
+    # Neither surrogate metric depends on the method.
+    for method in (kossen, ppat):
+        assert metrics[method, "loss_proportional_over_uniform"] == pytest.approx(
+            10 / 11.9 / 0.05
+        )
+        assert metrics[method, "top_surrogate_expected_loss"] == pytest.approx(0.5)
+        assert metrics[method, "top_true_loss"] == pytest.approx(10.0)
+        # Uniform sampling labels 1 * 2 / 20 of the costliest image with 2 labels.
+        assert metrics[method, "uniform_top_labeled_at_share"] == pytest.approx(0.1)
+    # 10% of a pool of 20 is 2 labels. Kossen has the costliest image in pool 1 only.
+    assert metrics[kossen, "top_labeled_at_share"] == pytest.approx(0.5)
+    assert metrics[ppat, "top_labeled_at_share"] == 0
+    # The largest weight with 2 labels is that of label 2, 1 / (19 q). The median of the two
+    # pools is their mean.
+    assert metrics[kossen, "max_lure_weight_at_share"] == pytest.approx(
+        (1 / (19 * 0.01) + 1 / (19 * 0.02)) / 2
+    )
+    assert metrics[ppat, "max_lure_weight_at_share"] == pytest.approx(1.0)
+    assert list(metrics.loc[kossen].index) == list(replay_mechanism.METRICS)
+
+
+def test_replay_metrics_are_reported_as_mean_and_range_over_the_model_seeds(tmp_path):
+    suite_dirs = {}
+    for seed, expected_on_top in ((11, 0.5), (22, 1.5)):
+        directory = tmp_path / seed_directory_name(seed)
+        directory.mkdir()
+        write_synthetic_replay(directory, "dr", expected_on_top)
+        suite_dirs[seed] = directory
+    (tmp_path / "analysis").mkdir()
+
+    written = replay_mechanism.write_replay_mechanism(tmp_path / "analysis", suite_dirs, ["dr"])
+
+    assert written == [tmp_path / "analysis" / replay_mechanism.MECHANISM_FILENAME]
+    summary = pd.read_csv(written[0])
+    assert list(summary.columns) == [
+        "disease",
+        "method",
+        "metric",
+        "mean",
+        "seed_min",
+        "seed_max",
+        "n_seeds",
+    ]
+    assert len(summary) == 2 * len(replay_mechanism.METRICS)
+    expected = summary.set_index(["method", "metric"]).loc[
+        ("KossenActiveTesting", "top_surrogate_expected_loss")
+    ]
+    assert expected["mean"] == pytest.approx(1.0)
+    assert (expected["seed_min"], expected["seed_max"]) == pytest.approx((0.5, 1.5))
+    assert expected["n_seeds"] == 2
