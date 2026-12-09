@@ -19,8 +19,10 @@ from active_testing_benchmark.reporting import (
     seed_set,
     statistics,
     tables,
+    uniform_exact,
 )
 from active_testing_benchmark.reporting.suite import (
+    ExperimentSuite,
     SuiteError,
     estimation_errors,
     label_allocation_curves,
@@ -97,6 +99,7 @@ def write_outputs(
     curves = statistics.ratio_curves(errors, n_boot, seed)
     written += figures.write_ratio_figures(suite.analysis_dir, summary, curves)
     written += write_ase_and_rank_tests(suite.analysis_dir, errors, n_boot, seed)
+    written += write_uniform_exact_check(suite.analysis_dir, errors, [suite])
     band_summary = statistics.band_ratio_summary(errors, n_boot=n_boot, seed=seed)
     written += tables.write_table(
         suite.analysis_dir,
@@ -185,6 +188,7 @@ def write_seed_set_outputs(
     curves = statistics.ratio_curves(errors, n_boot, seed)
     written += figures.write_ratio_figures(analysis_dir, summary, curves)
     written += write_ase_and_rank_tests(analysis_dir, errors, n_boot, seed)
+    written += write_uniform_exact_check(analysis_dir, errors, list(seeds.suites), seeds)
     band_summary = statistics.band_ratio_summary(errors, n_boot=n_boot, seed=seed)
     written += tables.write_table(
         analysis_dir,
@@ -219,6 +223,39 @@ def write_seed_set_outputs(
         copied = outputs.copy_to_report_dir(written, report_dir)
         print(f"Copied {len(copied)} outputs to {report_dir}")
     return written
+
+
+def write_uniform_exact_check(
+    analysis_dir: Path,
+    errors: pd.DataFrame,
+    suites: list[ExperimentSuite],
+    seeds: seed_set.SeedSet | None = None,
+) -> list[Path]:
+    """Write the check of uniform sampling's estimated MSE against its exact value.
+
+    `errors` are the estimation errors of one suite, or of a multi-seed set `seeds` whose
+    `suites` they stack. The check reconstructs every pool from the per-image losses
+    (`uniform_exact`), so it is skipped, with a note, when a suite has none or when they do
+    not match the runs.
+    """
+    if not all(uniform_exact.has_per_image_losses(suite) for suite in suites):
+        print(
+            "The check of uniform sampling's exact MSE is skipped, since a suite has no "
+            "per-image losses. " + loss_distribution.per_image_losses_hint(suites[0].directory)
+        )
+        return []
+    # A pool that cannot be redrawn, or whose mean loss differs from the recorded reference
+    # risk, means the per-image losses do not belong to the runs. The other outputs do not
+    # depend on this check, so it is skipped with the reason instead of stopping them.
+    try:
+        if seeds is None:
+            exact = uniform_exact.exact_uniform_errors(suites[0])
+        else:
+            exact = seed_set.across_seeds(seeds, uniform_exact.exact_uniform_errors)
+    except ValueError as error:
+        print(f"The check of uniform sampling's exact MSE is skipped: {error}")
+        return []
+    return uniform_exact.write_uniform_exact_check(analysis_dir, errors, exact)
 
 
 def write_diagnostics_scatter(

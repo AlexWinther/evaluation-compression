@@ -1,3 +1,4 @@
+from itertools import combinations
 import json
 import shutil
 import warnings
@@ -12,6 +13,7 @@ import pandas as pd
 from PIL import Image
 import pytest
 
+from active_testing_benchmark.benchmark import class_stratified_positions, pool_rng
 from active_testing_benchmark.experiments.seed_plan import plan_seeds, seed_directory_name
 from active_testing_benchmark.experiments.suite_invocation import complete_suite, start_suite
 from active_testing_benchmark.reporting import (
@@ -23,9 +25,17 @@ from active_testing_benchmark.reporting import (
     seed_set,
     statistics,
     tables,
+    uniform_exact,
 )
 from active_testing_benchmark.reporting.__main__ import main
-from active_testing_benchmark.reporting.suite import LegacySuiteWarning, SuiteError, load_suite
+from active_testing_benchmark.reporting.suite import (
+    BenchmarkRun,
+    ExperimentSuite,
+    LegacySuiteWarning,
+    Setting,
+    SuiteError,
+    load_suite,
+)
 from active_testing_benchmark.reporting.suite import evaluation_split as suite_evaluation_split
 from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
 
@@ -2033,3 +2043,140 @@ def test_seed_set_concentration_numbers_tell_shared_costly_images_from_model_spe
 
     with pytest.raises(ValueError, match="same images"):
         loss_distribution.loss_matrix([different[0], different[1].iloc[::-1]])
+
+
+def test_exact_uniform_mse_is_the_mean_squared_error_over_every_possible_sample():
+    # Cochran (1977, Thm. 2.2): the closed form equals the average over all samples of n
+    # distinct images, here every one of the 10 pairs and 10 triples of a pool of 5.
+    losses = np.array([0.1, 0.4, 2.5, 0.05, 1.0])
+    for n in (2, 3):
+        errors = [
+            (losses[list(sample)].mean() - losses.mean()) ** 2
+            for sample in combinations(range(5), n)
+        ]
+        assert uniform_exact.exact_uniform_mse(losses, np.array([n]))[0] == pytest.approx(
+            np.mean(errors)
+        )
+    assert uniform_exact.exact_uniform_mse(losses, np.array([5]))[0] == pytest.approx(0)
+
+
+EXACT_CHECK_SEED = 7
+EXACT_CHECK_POOL_SIZE = 10
+
+
+def exact_check_suite(directory, reference_shift=0.0):
+    """A one-run DR suite whose uniform rows record the reference risks of the real pools.
+
+    The evaluation source has 20 images (14 negatives, 6 positives) with fixed losses, saved as
+    the per-image loss file. Each of three repetitions draws its pool of 10 as the benchmark
+    does, and its reference risk is the pool's mean loss plus `reference_shift`.
+    """
+    labels = np.array([0] * 14 + [1] * 6)
+    losses = np.linspace(0.01, 3.0, 20)
+    per_image = pd.DataFrame(
+        {"sample_id": [f"{i:05d}" for i in range(20)], "label": labels, "loss": losses}
+    )
+    per_image.to_csv(loss_distribution.per_image_losses_path(directory, "dr"), index=False)
+    rows = []
+    for repetition in (1, 2, 3):
+        positions = class_stratified_positions(
+            labels, EXACT_CHECK_POOL_SIZE, pool_rng(EXACT_CHECK_SEED, repetition - 1)
+        )
+        for n_labels in (2, 5):
+            rows.append(
+                {
+                    "n_labels": n_labels,
+                    "method": "UniformSampleMean",
+                    "protected_attribute": "shared",
+                    "risk_objective": "unweighted_cross_entropy",
+                    "repetition": repetition,
+                    "pool_size": EXACT_CHECK_POOL_SIZE,
+                    "reference_risk": losses[positions].mean() + reference_shift,
+                }
+            )
+    curves_path = directory / "dr-resnet_ensemble.csv"
+    pd.DataFrame(rows).to_csv(curves_path, index=False)
+    metadata = {"configuration": {"seed": EXACT_CHECK_SEED}}
+    run = BenchmarkRun(
+        Setting("dr", "resnet_ensemble", "resnet_ensemble", 0.0),
+        curves_path,
+        directory / "dr-resnet_ensemble.json",
+        metadata,
+    )
+    return ExperimentSuite(directory, (run,), "legacy", ()), losses, labels
+
+
+def test_exact_uniform_errors_redraw_each_pool_of_the_benchmark(tmp_path):
+    suite, losses, labels = exact_check_suite(tmp_path)
+
+    exact = uniform_exact.exact_uniform_errors(suite)
+
+    assert len(exact) == 3 * 2
+    assert set(exact["budget"]) == {0.2, 0.5}
+    positions = class_stratified_positions(
+        labels, EXACT_CHECK_POOL_SIZE, pool_rng(EXACT_CHECK_SEED, 1)
+    )
+    second = exact[exact["repetition"] == 2].set_index("budget")["exact_squared_error"]
+    pool = losses[positions]
+    assert second[0.2] == pytest.approx((1 - 2 / 10) * pool.var(ddof=1) / 2)
+    assert second[0.5] == pytest.approx((1 - 5 / 10) * pool.var(ddof=1) / 5)
+
+
+def test_exact_uniform_errors_fail_when_the_pools_do_not_match_the_recorded_risks(tmp_path):
+    suite, _, _ = exact_check_suite(tmp_path, reference_shift=0.01)
+
+    with pytest.raises(ValueError, match="do not match the run"):
+        uniform_exact.exact_uniform_errors(suite)
+
+
+def test_exact_denominator_check_swaps_uniforms_mse_for_its_exact_value_per_seed():
+    # Two model seeds, two repetitions, one budget of 5% of the pool. Seed 1: uniform's MSE 2
+    # against an exact 4, Kossen's 1. Seed 2: uniform's MSE 2 against an exact 2, Kossen's 4.
+    errors = pd.DataFrame(
+        [
+            {
+                "model_seed": seed,
+                "disease": "dr",
+                "surrogate_tier": "expensive",
+                "repetition": repetition,
+                "budget": 0.05,
+                "method": method,
+                "squared_error": value,
+            }
+            for seed, method, values in (
+                (1, "UniformSampleMean", (1.0, 3.0)),
+                (1, "KossenActiveTesting", (1.0, 1.0)),
+                (2, "UniformSampleMean", (2.0, 2.0)),
+                (2, "KossenActiveTesting", (3.0, 5.0)),
+            )
+            for repetition, value in zip((1, 2), values)
+        ]
+    )
+    exact = pd.DataFrame(
+        [
+            {
+                "model_seed": seed,
+                "disease": "dr",
+                "repetition": repetition,
+                "budget": 0.05,
+                "exact_squared_error": value,
+            }
+            for seed, values in ((1, (4.0, 4.0)), (2, (1.0, 3.0)))
+            for repetition, value in zip((1, 2), values)
+        ]
+    )
+
+    ratios, factors = uniform_exact.exact_denominator_check(errors, exact)
+
+    # Per seed the ratios are 1/2 and 2 against the estimate, 1/4 and 2 against the exact MSE.
+    assert list(ratios["band"]) == ["All budgets", "1-10%"]
+    for row in ratios.itertuples():
+        assert row.geo_mean_ratio == pytest.approx(1.0)
+        assert row.geo_mean_ratio_exact == pytest.approx(np.sqrt(0.5))
+        assert row.side_changes
+    # Uniform's estimate over its exact MSE is 1/2 and 1, a geometric mean of sqrt(1/2).
+    first_band = factors.iloc[0]
+    assert first_band["uniform_estimated_over_exact"] == pytest.approx(np.sqrt(0.5))
+    assert (first_band["seed_min"], first_band["seed_max"]) == pytest.approx((0.5, 1.0))
+    latex = uniform_exact.uniform_exact_table_latex(factors)
+    assert r"1-10\% & 0.71 [0.50, 1.00] \\" in latex
