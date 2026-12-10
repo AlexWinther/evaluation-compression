@@ -408,14 +408,6 @@ report-results *args: requirements
     fi
     uv run python -m active_testing_benchmark.reporting "$@"
 
-# Build the blind gradability rating page of one disease of a multi-seed set (a local file only)
-gradability-page set_dir disease *args: requirements
-    uv run python -m active_testing_benchmark.reporting.gradability build "$@"
-
-# Join a ratings CSV from the gradability page with its key and run Fisher's exact test
-gradability-analysis set_dir disease ratings *args: requirements
-    uv run python -m active_testing_benchmark.reporting.gradability analyse "$@"
-
 # Render the report's overview diagram. mermaid-cli uses the system Chrome, since
 # Puppeteer's own chrome-headless-shell is not installed.
 overview-diagram:
