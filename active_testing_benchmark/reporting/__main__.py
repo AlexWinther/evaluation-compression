@@ -301,7 +301,7 @@ def write_seed_set_loss_outputs(seeds: seed_set.SeedSet) -> list[Path]:
     per model. The loss distribution shows every model and their mean, and whether the
     models are wrong on the same images (`loss_distribution.write_seed_set_loss_distribution`).
     The inspection panel draws from the images that are costliest on average over the
-    models, and is written for a development set only, like the panel of one suite. A
+    models, on the set's evaluation source like the panel of one suite. A
     disease is left out, with a note, when a seed has no per-image loss file of it.
     """
     tables = {}
@@ -323,17 +323,9 @@ def write_seed_set_loss_outputs(seeds: seed_set.SeedSet) -> list[Path]:
         return []
     written = loss_distribution.write_seed_set_loss_distribution(seeds.analysis_dir, tables)
     disease = inspection_panel.INSPECTION_DISEASE
-    experiments = {
-        run.configuration.get("experiment") for suite in seeds.suites for run in suite.runs
-    }
-    if disease in tables and experiments == {inspection_panel.INSPECTION_EXPERIMENT}:
+    if disease in tables:
         written += inspection_panel.write_panel_of_table(
             seeds.analysis_dir, loss_distribution.mean_loss_table(tables[disease])
-        )
-    else:
-        print(
-            "The manual inspection panel is skipped, since it shows a development set with "
-            f"per-image losses of {disease}."
         )
     return written
 

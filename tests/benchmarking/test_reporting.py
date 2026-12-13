@@ -1710,8 +1710,8 @@ def test_report_writes_the_inspection_panel_from_the_dr_losses_and_images(
     assert "manual inspection" not in capsys.readouterr().out
 
 
-def test_report_writes_the_inspection_panel_only_for_a_development_suite(tmp_path, capsys):
-    # A final suite with DR losses and images: the panel belongs to the development suite.
+def test_report_writes_the_inspection_panel_of_a_final_suite_from_its_test_split(tmp_path, capsys):
+    # A final suite shows the costliest images of its own evaluation source, the test split.
     directory = tmp_path / "final_suite"
     directory.mkdir()
     for disease in SEEDS:
@@ -1724,15 +1724,11 @@ def test_report_writes_the_inspection_panel_only_for_a_development_suite(tmp_pat
 
     run_report(directory)
 
-    assert not (directory / "analysis" / "manual_inspection.pdf").exists()
-    assert not (directory / "analysis" / "manual_inspection.csv").exists()
-    # The loss distribution is still written for the final suite.
-    assert (directory / "analysis" / "loss_distribution.pdf").exists()
-    notes = [line for line in capsys.readouterr().out.splitlines() if "manual inspection" in line]
-    assert notes == [
-        "The manual inspection panel is skipped, since it shows the development suite (AT_dev) "
-        "and this suite ran AT_final."
-    ]
+    analysis = directory / "analysis"
+    assert (analysis / "manual_inspection.pdf").stat().st_size > 0
+    chosen = pd.read_csv(analysis / "manual_inspection.csv", dtype={"sample_id": str})
+    assert set(chosen["sample_id"]) <= set(table["sample_id"])
+    assert "manual inspection" not in capsys.readouterr().out
 
 
 def test_report_skips_the_inspection_panel_when_its_images_are_missing(suite_dir, capsys):
@@ -1862,14 +1858,17 @@ def test_rank_tests_over_model_seeds_rank_and_pair_the_seeds_not_their_repetitio
 SET_BASE_SEED = 5
 
 
-def write_seed_set(directory, n_seeds=2, oracle_seeds=1):
+def write_seed_set(directory, n_seeds=2, oracle_seeds=1, protocol="development"):
     """Write a multi-seed set as `just thesis-seeds-dev` does, with tiny benchmark runs.
 
     Every seed has a completed strict suite in `seed-<seed>`. Only the first `oracle_seeds`
     seeds run the oracle settings of `SUITE_SETTINGS`. Each run records the model under test
-    that `seed_set.model_table` reads. Returns the model seeds.
+    that `seed_set.model_table` reads. `protocol` is `development` (runs of `AT_dev`) or
+    `final` (runs of `AT_final`), as `thesis-seeds-dev` and `thesis-seeds-final` write them.
+    Returns the model seeds.
     """
-    seeds = plan_seeds(directory, SET_BASE_SEED, n_seeds, {"protocol": "development"})
+    experiment = {"development": "AT_dev", "final": "AT_final"}[protocol]
+    seeds = plan_seeds(directory, SET_BASE_SEED, n_seeds, {"protocol": protocol})
     for position, model_seed in enumerate(seeds):
         suite_directory = directory / seed_directory_name(model_seed)
         settings = SUITE_SETTINGS if position < oracle_seeds else SUITE_SETTINGS[:2]
@@ -1877,7 +1876,7 @@ def write_seed_set(directory, n_seeds=2, oracle_seeds=1):
             results_dir=suite_directory,
             seed=model_seed,
             git_commit="abc123",
-            protocol="development",
+            protocol=protocol,
             arguments={"repetitions": "4"},
             extra_flags=[],
             diseases=list(SEEDS),
@@ -1890,7 +1889,7 @@ def write_seed_set(directory, n_seeds=2, oracle_seeds=1):
             for surrogate_kind, proxy_kind, oracle_noise in settings:
                 stem = write_benchmark_run(
                     suite_directory, disease, surrogate_kind, proxy_kind, oracle_noise,
-                    seed=model_seed,
+                    seed=model_seed, experiment=experiment,
                 )  # fmt: skip
                 metadata_path = stem.with_name(stem.name + ".json")
                 metadata = json.loads(metadata_path.read_text())
@@ -1958,6 +1957,26 @@ def test_report_on_a_multi_seed_set_combines_the_seeds_and_lists_each_one(tmp_pa
     printed = capsys.readouterr().out
     assert "2 model seeds, oracle sweeps on 1 of them" in printed
     assert "No per-image losses of dr for 2 of the 2 seeds" in printed
+
+
+def test_report_on_a_final_multi_seed_set_writes_the_inspection_panel_of_its_test_split(
+    tmp_path, capsys
+):
+    directory = tmp_path / "set"
+    seeds = write_seed_set(directory, protocol="final")
+    table = write_synthetic_images(inspection_losses(), tmp_path / "images")
+    for model_seed in seeds:
+        suite_directory = directory / seed_directory_name(model_seed)
+        table.to_csv(loss_distribution.per_image_losses_path(suite_directory, "dr"), index=False)
+
+    seed_set_report(directory, "--n-boot", "50", "--seed", "1")
+
+    analysis = directory / "analysis"
+    assert (analysis / "manual_inspection.pdf").stat().st_size > 0
+    chosen = pd.read_csv(analysis / "manual_inspection.csv", dtype={"sample_id": str})
+    # The models share their losses here, so the panel draws from the same costliest images.
+    assert (chosen.loc[chosen["row"] == "costliest", "loss"] > 50).all()
+    assert "manual inspection" not in capsys.readouterr().out
 
 
 def test_mean_surrogate_diagnostics_average_the_variance_gain_geometrically(tmp_path):

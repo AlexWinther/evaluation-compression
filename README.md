@@ -556,6 +556,7 @@ method beats uniform sampling.
 | `allocation_table.tex`, `allocation_table.csv` | Mean labels per race group at 100 labels, one row per method, for the expensive surrogate tier (stratified methods stratified on race) |
 | `diagnostics_table.tex`, `diagnostics_table.csv` | Surrogate diagnostics on the tuning split for the four real settings, every variance gain shown as a predicted variance ratio |
 | `loss_distribution`, `loss_concentration.csv` | Loss concentration curve and per-image loss density, and the top 5% loss share and the errors among the 50 costliest images, per disease (needs `per-image-losses` first) |
+| `manual_inspection`, `manual_inspection.csv` | Eight images drawn from the 50 costliest DR images of the suite's evaluation source (the validation split under `AT_dev`, the test split under `AT_final`) and four correctly classified ones, with the images listed by sample ID (needs `per-image-losses` and the SLO images) |
 | `replay_mechanism.csv` | How Kossen and PPAT treat the costliest 5% of each pool with the deep ensemble, per disease, as the mean over model seeds with their range (needs `replay-acquisitions` first) |
 | `provenance.json` | Protocol, seed, git commit and mode of the suite (null when unknown) |
 

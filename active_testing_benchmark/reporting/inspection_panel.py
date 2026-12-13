@@ -8,6 +8,11 @@ the model's prediction.
 
 The images are chosen from the per-image loss file of DR (see `loss_distribution`) with a
 fixed seed, and read from the `image_path` column read-only. Nothing is downloaded.
+
+The panel shows the evaluation source of the suite it reports on: the validation split for a
+development suite (`AT_dev`) and the FairVision test split for a final suite (`AT_final`).
+Looking at test images is safe once the final runs are done, as long as what is seen only
+informs the discussion and changes nothing in the analysis.
 """
 
 from pathlib import Path
@@ -31,9 +36,6 @@ from active_testing_benchmark.reporting.suite import ExperimentSuite
 
 # The disease of the panel. DR is the disease whose loss concentrates in confident errors.
 INSPECTION_DISEASE = "dr"
-# The experiment whose suite the panel shows: the development protocol, whose evaluation
-# source is the validation split. Images of the final protocol's test split are not shown.
-INSPECTION_EXPERIMENT = "AT_dev"
 # Seed of the random draw of the images, fixed so the panel is the same in every report run.
 INSPECTION_SEED = 42
 # How many of the `COSTLIEST_N` costliest images the panel shows.
@@ -126,27 +128,10 @@ def inspection_panel_plot(
 def write_inspection_panel(suite: ExperimentSuite) -> list[Path]:
     """Write the panel figure and `SELECTION_FILENAME` into the analysis directory.
 
-    The panel shows only a development suite, whose `INSPECTION_DISEASE` runs are all of
-    `INSPECTION_EXPERIMENT`. For any other suite it prints a one-line note and writes
-    nothing. It also writes nothing, and prints why and how to fix it, when the suite has no
-    per-image loss file of `INSPECTION_DISEASE` or an image of the selection is not found.
+    The images come from the suite's own per-image loss file of `INSPECTION_DISEASE`, so the
+    panel shows whichever evaluation source the suite ran on. Writes nothing, and prints why
+    and how to fix it, when that file is missing or an image of the selection is not found.
     """
-    experiments = {
-        run.configuration.get("experiment")
-        for run in suite.runs
-        if run.setting.disease == INSPECTION_DISEASE
-    }
-    if experiments != {INSPECTION_EXPERIMENT}:
-        ran = (
-            f"ran {', '.join(sorted(map(str, experiments)))}"
-            if experiments
-            else f"has no {INSPECTION_DISEASE} runs"
-        )
-        print(
-            f"The manual inspection panel is skipped, since it shows the development suite "
-            f"({INSPECTION_EXPERIMENT}) and this suite {ran}."
-        )
-        return []
     losses_path = per_image_losses_path(suite.directory, INSPECTION_DISEASE)
     if not losses_path.exists():
         print(
