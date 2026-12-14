@@ -551,7 +551,10 @@ def subgroup_curves(kossen_scale):
     rows = []
     for tier in ("cheap", "expensive"):
         for repetition in range(1, 11):
-            for method, scale in (("UniformSampleMean", 1.0), ("KossenActiveTesting", kossen_scale)):
+            for method, scale in (
+                ("UniformSampleMean", 1.0),
+                ("KossenActiveTesting", kossen_scale),
+            ):
                 for n_labels in (10, 20, 40, 60):
                     error = 0.1 * repetition * scale
                     row = {
@@ -581,7 +584,6 @@ def subgroup_curves(kossen_scale):
                         }
                     rows.append(row)
     return pd.DataFrame(rows)
-
 
 
 def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_labels():
@@ -1110,6 +1112,7 @@ def test_diagnostics_table_shows_the_four_real_settings_with_predicted_variance_
     diagnostic_rows = [line for line in latex.splitlines() if line.endswith(r"\\")][2:]
     assert len(diagnostic_rows) == 8
 
+
 ASE_BUDGETS = (0.1, 0.2, 0.3, 0.4)
 
 
@@ -1164,7 +1167,11 @@ def test_ase_crossover_is_the_first_budget_from_which_uniform_stays_better():
 def test_rank_tests_on_methods_ordered_the_same_way_in_every_repetition():
     # In every repetition Kossen has half uniform's error and ASE twice it, so the ranks are
     # 1, 2 and 3 everywhere. The differences grow with the repetition, so they have no ties.
-    scales = {"KossenActiveTesting": 0.5, "UniformSampleMean": 1.0, "ActiveSurrogateEstimator": 2.0}
+    scales = {
+        "KossenActiveTesting": 0.5,
+        "UniformSampleMean": 1.0,
+        "ActiveSurrogateEstimator": 2.0,
+    }
     rows = [
         {
             "disease": "dr",
@@ -1272,7 +1279,6 @@ def test_gated_rank_tests_give_an_empty_wilcoxon_table_when_no_setting_passes():
     assert {"friedman_p_holm", "passes_gate"} <= set(wilcoxon.columns)
 
 
-
 def test_band_ratio_summary_with_one_band_over_every_budget_reproduces_the_overall_summary(
     suite_dir,
 ):
@@ -1299,7 +1305,9 @@ def test_band_ratio_summary_takes_the_ratio_within_each_band_and_holm_adjusts_ov
     rows = summary.set_index(["method", "surrogate_tier", "band"])
     for tier in ("cheap", "expensive"):
         assert rows.loc[("KossenActiveTesting", tier, "low"), "geo_mean_ratio"] == pytest.approx(4)
-        assert rows.loc[("KossenActiveTesting", tier, "high"), "geo_mean_ratio"] == pytest.approx(1)
+        assert rows.loc[("KossenActiveTesting", tier, "high"), "geo_mean_ratio"] == pytest.approx(
+            1
+        )
     assert set(summary["n_budgets"]) == {1}
     # Holm runs over the six comparisons of both bands together. Kossen in the low band has
     # the smallest raw p-value, so it is multiplied by six.
@@ -1311,7 +1319,9 @@ def test_band_ratio_summary_takes_the_ratio_within_each_band_and_holm_adjusts_ov
 def test_report_fails_on_a_duplicate_setting_and_names_it(suite_dir):
     write_benchmark_run(suite_dir, "glaucoma", "forest", "imagenet_probe", 0.0)
 
-    with pytest.raises(SystemExit, match="Duplicate setting disease=glaucoma surrogate_kind=forest"):
+    with pytest.raises(
+        SystemExit, match="Duplicate setting disease=glaucoma surrogate_kind=forest"
+    ):
         report_cli(suite_dir, "--n-boot", "50")
     assert not (suite_dir / "analysis").exists()
 
@@ -1362,9 +1372,7 @@ def test_report_dir_receives_every_latex_table_and_pdf_figure_and_nothing_else(
         *(f"results/{path.name}" for path in analysis.glob("*.pdf")),
     }
     written = {
-        path.relative_to(report_dir).as_posix()
-        for path in report_dir.rglob("*")
-        if path.is_file()
+        path.relative_to(report_dir).as_posix() for path in report_dir.rglob("*") if path.is_file()
     }
     assert {"tables/ratio_table.tex", "results/ratio_intervals.pdf"} <= expected
     assert written == expected
@@ -1836,7 +1844,10 @@ def test_subgroup_summary_over_model_seeds_applies_the_label_rule_to_every_seed(
 def test_rank_tests_over_model_seeds_rank_and_pair_the_seeds_not_their_repetitions():
     model_seeds = range(1, 11)
     errors = pd.concat(
-        [gate_errors().assign(**{statistics.MODEL_SEED: model_seed}) for model_seed in model_seeds],
+        [
+            gate_errors().assign(**{statistics.MODEL_SEED: model_seed})
+            for model_seed in model_seeds
+        ],
         ignore_index=True,
     )
 
@@ -1940,7 +1951,11 @@ def test_report_on_a_multi_seed_set_combines_the_seeds_and_lists_each_one(tmp_pa
     n_reps = quality.groupby("surrogate_kind")["n_reps"].first()
     assert n_reps["oracle"] == 4 and n_reps["resnet_ensemble"] == 8
     assert quality["kossen_predicted_variance_ratio"].notna().all()
-    for name in ("ratio_intervals.pdf", "subgroup_ratio_summary_kossen.csv", "allocation_table.tex"):
+    for name in (
+        "ratio_intervals.pdf",
+        "subgroup_ratio_summary_kossen.csv",
+        "allocation_table.tex",
+    ):
         assert (analysis / name).exists()
     # Every seed's diagnostics meet its own ratios: two seeds, two diseases and two tiers.
     points = pd.read_csv(analysis / "diagnostics_scatter.csv")
@@ -2293,9 +2308,7 @@ def test_replay_metrics_describe_how_each_method_treats_the_costliest_images():
     assert metrics[ppat, "top_proposal_over_uniform"] == pytest.approx(1.0)
     # Neither surrogate metric depends on the method.
     for method in (kossen, ppat):
-        assert metrics[method, "loss_proportional_over_uniform"] == pytest.approx(
-            10 / 11.9 / 0.05
-        )
+        assert metrics[method, "loss_proportional_over_uniform"] == pytest.approx(10 / 11.9 / 0.05)
         assert metrics[method, "top_surrogate_expected_loss"] == pytest.approx(0.5)
         assert metrics[method, "top_true_loss"] == pytest.approx(10.0)
         # Uniform sampling labels 1 * 2 / 20 of the costliest image with 2 labels.
@@ -2363,3 +2376,4 @@ def test_report_without_replay_files_skips_the_replay_metrics_and_says_how_to_ad
     output = capsys.readouterr().out
     assert "replay metrics are skipped" in output
     assert "just replay-acquisitions" in output
+
