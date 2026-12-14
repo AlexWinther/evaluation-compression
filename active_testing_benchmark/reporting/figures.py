@@ -17,7 +17,12 @@ import pandas as pd
 import seaborn as sns
 
 from active_testing_benchmark.reporting import statistics
-from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
+from active_testing_benchmark.reporting.labels import (
+    DISEASE_LABELS,
+    METHOD_LABELS,
+    TIER_COST_LABELS,
+    TIER_LABELS,
+)
 from active_testing_benchmark.reporting.statistics import (
     ALL_GROUPS,
     ALPHA,
@@ -76,9 +81,16 @@ def tier_face_color(tier: str, color: str) -> str:
     return "white" if TIER_STYLES[tier].hollow else color
 
 
+def tier_label(tier: str) -> str:
+    """Legend label of a surrogate tier: its surrogate and its cost, as 'Forest (low-cost)'."""
+    return f"{TIER_LABELS[tier]} ({TIER_COST_LABELS[tier]})"
+
+
 def tier_legend_handles(tiers: tuple[str, ...], ms: float) -> list[Line2D]:
     """Legend markers of the surrogate tiers of an interval plot, in neutral colour."""
-    labels = {tier: f"{TIER_LABELS[tier]} surrogate ({tier})" for tier in TIER_LABELS}
+    labels = {
+        tier: f"{TIER_LABELS[tier]} surrogate ({TIER_COST_LABELS[tier]})" for tier in TIER_LABELS
+    }
     labels[NO_SURROGATE_TIER] = "No surrogate"
     return [
         Line2D(
@@ -440,7 +452,7 @@ def ase_rmse_plot(
             Line2D(
                 [], [], color=ase_color, lw=1.6, ls=ASE_TIER_LINE_STYLES[tier], marker="o", ms=6,
                 mfc=tier_face_color(tier, ase_color),
-                label=f"ASE, {TIER_LABELS[tier].lower()} ({tier})",
+                label=f"ASE, {TIER_LABELS[tier].lower()} ({TIER_COST_LABELS[tier]})",
             )
             for tier in tiers
         ]  # fmt: skip
@@ -637,10 +649,10 @@ def surrogate_quality_plot(
             Line2D([], [], marker="*", ms=10, label="Perfect oracle", **marker),
             Line2D(
                 [], [], marker="o", ms=7, mfc="white", mew=1.5,
-                label=f"{TIER_LABELS['cheap']} (cheap)", **marker,
+                label=tier_label("cheap"), **marker,
             ),
             Line2D(
-                [], [], marker="o", ms=7, mew=1.5, label=f"{TIER_LABELS['expensive']} (expensive)",
+                [], [], marker="o", ms=7, mew=1.5, label=tier_label("expensive"),
                 **marker,
             ),
         ]  # fmt: skip
@@ -747,9 +759,9 @@ def diagnostics_scatter_plot(
         handles += [
             Line2D(
                 [], [], marker="o", ms=5, mfc="white", mew=1.0,
-                label=f"{TIER_LABELS['cheap']} (cheap)", **marker,
+                label=tier_label("cheap"), **marker,
             ),
-            Line2D([], [], marker="o", ms=5, label=f"{TIER_LABELS['expensive']} (expensive)", **marker),
+            Line2D([], [], marker="o", ms=5, label=tier_label("expensive"), **marker),
             Line2D([], [], color=NEUTRAL_COLOR, lw=1.2, label="Linear fit"),
         ]  # fmt: skip
         if any(panel.identity_line for panel in panels):

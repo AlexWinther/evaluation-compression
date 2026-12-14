@@ -9,6 +9,9 @@ METHOD_LABELS = {
 }
 # Surrogate tiers in column order, labelled by their surrogate.
 TIER_LABELS = {"cheap": "Forest", "expensive": "Deep ensemble"}
+# Reader-facing names of the surrogate tiers' cost. The tier values `cheap` and `expensive`
+# stay as identifiers in result files, configs and output file names.
+TIER_COST_LABELS = {"cheap": "low-cost", "expensive": "high-cost"}
 # Diseases in column and panel order.
 DISEASE_LABELS = {"dr": "DR", "glaucoma": "Glaucoma"}
 # Short names of each disease's class indices (see `config.CLASS_TO_IDX`) for image captions.

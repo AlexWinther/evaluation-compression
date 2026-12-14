@@ -298,6 +298,28 @@ def test_report_figures_use_american_spelling(suite_dir, monkeypatch):
     assert british == []
 
 
+def test_report_figures_name_the_tiers_low_cost_and_high_cost(suite_dir, monkeypatch):
+    # Readers see the tiers as low-cost and high-cost. The values `cheap` and `expensive`
+    # remain identifiers in the result files and must not reach a figure.
+    saved_texts = []
+    savefig = Figure.savefig
+
+    def recording_savefig(figure, *args, **kwargs):
+        saved_texts.extend(text.get_text() for text in figure.findobj(Text))
+        return savefig(figure, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", recording_savefig)
+
+    run_report(suite_dir)
+
+    assert "Forest surrogate (low-cost)" in saved_texts
+    assert "Deep ensemble surrogate (high-cost)" in saved_texts
+    internal = [
+        text for text in saved_texts if "cheap" in text.lower() or "expensive" in text.lower()
+    ]
+    assert internal == []
+
+
 def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_settings(suite_dir):
     run_report(suite_dir)
 
