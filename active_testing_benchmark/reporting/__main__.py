@@ -36,8 +36,9 @@ from active_testing_benchmark.reporting.suite import (
 
 # Surrogate-based sampling methods of the subgroup analysis, by the name in their outputs.
 SUBGROUP_METHODS = {"kossen": "KossenActiveTesting", "ppat": "PredictionPoweredActiveTesting"}
-# The subgroup summary of the stratified baselines.
+# The subgroup summary of the stratified baselines and the oracle diagnostic correlations.
 STRATIFIED_SUBGROUP_FILENAME = "subgroup_ratio_summary_stratified.csv"
+ORACLE_CORRELATION_FILENAME = "oracle_diagnostic_correlation.csv"
 
 
 def write_ase_and_rank_tests(
@@ -119,6 +120,7 @@ def write_outputs(
     ).merge(diagnostics, on=statistics.RUN_KEYS, how="left")
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
+    written += write_oracle_correlations(suite.analysis_dir, quality)
     subgroups = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     written += write_subgroup_outputs(suite.analysis_dir, subgroups, counts, summary, n_boot, seed)
     written += write_stratified_subgroup_summary(
@@ -219,6 +221,7 @@ def write_seed_set_outputs(
     ).merge(diagnostics, on=statistics.RUN_KEYS, how="left")
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(analysis_dir, quality)
+    written += write_oracle_correlations(analysis_dir, quality)
 
     subgroups = seed_set.across_seeds(
         seeds, lambda suite: subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
@@ -440,6 +443,21 @@ def write_stratified_subgroup_summary(
     summary = summary[[*leading, *[c for c in summary.columns if c not in leading]]]
     path = analysis_dir / STRATIFIED_SUBGROUP_FILENAME
     summary.to_csv(path, index=False)
+    return [path]
+
+
+def write_oracle_correlations(analysis_dir: Path, quality: pd.DataFrame) -> list[Path]:
+    """Write `ORACLE_CORRELATION_FILENAME` from the surrogate-quality table.
+
+    The table says how closely each surrogate diagnostic tracks the measured MSE ratio
+    across the oracle settings (`statistics.oracle_diagnostic_correlations`). Nothing is
+    written when the suite has too few oracle settings for a correlation.
+    """
+    correlations = statistics.oracle_diagnostic_correlations(quality)
+    if correlations.empty:
+        return []
+    path = analysis_dir / ORACLE_CORRELATION_FILENAME
+    correlations.to_csv(path, index=False)
     return [path]
 
 

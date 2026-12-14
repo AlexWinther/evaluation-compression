@@ -277,6 +277,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "subgroup_ratio_summary_kossen.csv",
         "subgroup_ratio_summary_ppat.csv",
         "subgroup_ratio_summary_stratified.csv",
+        "oracle_diagnostic_correlation.csv",
         "surrogate_quality.csv",
         "provenance.json",
     }
@@ -740,6 +741,39 @@ def test_report_writes_the_subgroup_ratios_of_the_stratified_baselines(suite_dir
     assert len(summary) == 2 * 2 * 3
     assert set(summary["surrogate_tier"]) == {statistics.NO_SURROGATE_TIER}
     assert {"n_budgets_fully_labeled", "fully_labeled_from", "p", "p_holm"} <= set(summary.columns)
+
+
+def test_oracle_diagnostic_correlations_relate_each_diagnostic_to_the_log_mse_ratio():
+    # Three oracle settings per disease whose MSE ratio equals the predicted variance ratio,
+    # and falls as the proxy correlation rises. A real surrogate (with a tier) is ignored.
+    rows = []
+    for disease in ("dr", "glaucoma"):
+        for ratio, correlation in ((0.01, 0.9), (0.1, 0.6), (0.5, 0.3)):
+            for method in statistics.SURROGATE_QUALITY_METHODS:
+                rows.append(
+                    {
+                        "disease": disease,
+                        "surrogate_tier": np.nan,
+                        "method": method,
+                        "geo_mean_ratio": ratio,
+                        "kossen_predicted_variance_ratio": ratio,
+                        "ppat_proxy_correlation": correlation,
+                    }
+                )
+    rows.append({**rows[0], "surrogate_tier": "cheap", "geo_mean_ratio": 50.0})
+
+    correlations = statistics.oracle_diagnostic_correlations(pd.DataFrame(rows))
+
+    indexed = correlations.set_index(["method", "disease"])
+    assert len(correlations) == 2 * 3
+    kossen = indexed.loc[("KossenActiveTesting", statistics.ALL_DISEASES)]
+    assert (kossen["n_settings"], kossen["diagnostic_scale"]) == (6, "log")
+    assert kossen["pearson"] == pytest.approx(1.0)
+    ppat = indexed.loc[("PredictionPoweredActiveTesting", "dr")]
+    assert (ppat["n_settings"], ppat["diagnostic_scale"]) == (3, "linear")
+    assert ppat["spearman"] == pytest.approx(-1.0)
+    # Two settings are too few for a correlation.
+    assert statistics.oracle_diagnostic_correlations(pd.DataFrame(rows[:4])).empty
 
 
 def test_subgroup_ratio_summary_keeps_a_left_out_group_as_a_row_without_estimates():

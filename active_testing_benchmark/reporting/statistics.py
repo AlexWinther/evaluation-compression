@@ -515,6 +515,60 @@ def with_predicted_variance_ratios(table: pd.DataFrame) -> pd.DataFrame:
     return inverted.rename(columns=renamed)
 
 
+# The diagnostic that predicts each method's gain in the oracle settings, and whether it is
+# compared on a log scale. The predicted variance ratio is a ratio like the MSE ratio it
+# predicts, so both are logged. The proxy correlation of PPAT is already on a linear scale.
+ORACLE_DIAGNOSTICS = {
+    "KossenActiveTesting": ("kossen_predicted_variance_ratio", True),
+    "PredictionPoweredActiveTesting": ("ppat_proxy_correlation", False),
+}
+# The `disease` value of the row that pools the oracle settings of every disease.
+ALL_DISEASES = "all"
+
+
+def oracle_diagnostic_correlations(quality: pd.DataFrame) -> pd.DataFrame:
+    """How well each diagnostic tracks the measured MSE ratio across the oracle settings.
+
+    `quality` is the surrogate-quality table (`surrogate_quality_summary` merged with the
+    surrogate diagnostics, variance gains shown as predicted variance ratios). The oracle
+    settings are its rows without a surrogate tier: the perfect oracle and the noisy oracles
+    at every noise level. For each method in `ORACLE_DIAGNOSTICS`, the Pearson and Spearman
+    correlations relate its diagnostic to the logarithm of the measured MSE ratio over these
+    settings, per disease and pooled over the diseases (`ALL_DISEASES`). The diagnostic is
+    logged first when `ORACLE_DIAGNOSTICS` says so.
+
+    Returns one row per method and disease with `method`, `diagnostic`, `diagnostic_scale`
+    (`log` or `linear`), `disease`, `n_settings`, `pearson` and `spearman`. A method without
+    its diagnostic column, or with fewer than three oracle settings, has no rows.
+    """
+    oracle = quality[quality["surrogate_tier"].isna()]
+    rows = []
+    for method, (diagnostic, logged) in ORACLE_DIAGNOSTICS.items():
+        if diagnostic not in oracle.columns:
+            continue
+        of_method = oracle[oracle["method"] == method].dropna(
+            subset=[diagnostic, "geo_mean_ratio"]
+        )
+        by_disease = [(disease, rows_) for disease, rows_ in of_method.groupby("disease")]
+        for disease, settings in [*by_disease, (ALL_DISEASES, of_method)]:
+            if len(settings) < 3:
+                continue
+            value = np.log(settings[diagnostic]) if logged else settings[diagnostic]
+            log_ratio = np.log(settings["geo_mean_ratio"])
+            rows.append(
+                {
+                    "method": method,
+                    "diagnostic": diagnostic,
+                    "diagnostic_scale": "log" if logged else "linear",
+                    "disease": disease,
+                    "n_settings": len(settings),
+                    "pearson": float(value.corr(log_ratio, method="pearson")),
+                    "spearman": float(value.corr(log_ratio, method="spearman")),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 def surrogate_quality_summary(
     errors: pd.DataFrame,
     methods: tuple[str, ...] = SURROGATE_QUALITY_METHODS,
