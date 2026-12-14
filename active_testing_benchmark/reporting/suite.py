@@ -36,6 +36,9 @@ RISK_OBJECTIVE = "unweighted_cross_entropy"
 # with the protected attribute "shared" (`SHARED_GROUP`).
 STRATIFICATION_ATTRIBUTE = "gender"
 SHARED_GROUP = "shared"
+# The method every ratio is taken against, by its name in the curves CSV. It equals
+# `statistics.BASELINE`, which this module cannot import without a cycle.
+BASELINE_METHOD = "UniformSampleMean"
 # The checks that legacy mode cannot make without an invocation.json.
 LEGACY_SKIPPED_CHECKS = (
     "the suite is marked completed",
@@ -462,6 +465,82 @@ def subgroup_curves(suite: ExperimentSuite, attributes: tuple[str, ...]) -> pd.D
         frames.append(
             curves.drop(columns=["protected_attribute", "risk_objective"]).assign(
                 disease=run.setting.disease, surrogate_tier=run.setting.surrogate_tier
+            )
+        )
+    if not frames:
+        raise SuiteError(f"No benchmark run with a surrogate tier in {suite.directory}.")
+    return pd.concat(frames, ignore_index=True)
+
+
+def stratified_subgroup_curves(
+    suite: ExperimentSuite, attributes: tuple[str, ...], methods: tuple[str, ...], tier: str
+) -> pd.DataFrame:
+    """Overall and subgroup risks of the stratified `methods` and of uniform sampling.
+
+    The format is that of `subgroup_curves`, so `statistics.subgroup_ratio_summary` can
+    compare a stratified method with uniform sampling. A stratified method is run once per
+    protected attribute. The risks of the reporting groups of an attribute are taken from
+    the run stratified by that attribute, and the overall risk from the run stratified by
+    `STRATIFICATION_ATTRIBUTE`, as in `estimation_errors`. Uniform sampling does not depend
+    on an attribute and comes from its `SHARED_GROUP` rows.
+
+    The stratified methods and uniform sampling use no surrogate, and the benchmark runs of
+    one disease share their seed, so these rows are the same in every surrogate-tier run.
+    They are read from the first tier run of each disease, and `surrogate_tier` is `tier`.
+    """
+    if STRATIFICATION_ATTRIBUTE not in attributes:
+        raise SuiteError(
+            f"The overall risk is stratified by {STRATIFICATION_ATTRIBUTE}, which is not "
+            f"among the attributes {attributes}."
+        )
+    keys = ["n_labels", "method", "repetition"]
+    prefixes = ("risk ", "reference_risk ", "n_labels_", "pool_n_")
+    frames = []
+    diseases_read = set()
+    for run in suite.tier_runs():
+        if run.setting.disease in diseases_read:
+            continue
+        diseases_read.add(run.setting.disease)
+        header = pd.read_csv(run.curves_path, nrows=0).columns
+        columns_of = {
+            attribute: [
+                column
+                for column in header
+                for prefix in prefixes
+                if column.startswith(prefix)
+                and column.removeprefix(prefix).split("=")[0] == attribute
+            ]
+            for attribute in attributes
+        }
+        overall_columns = ["pool_size", "risk", "reference_risk"]
+        curves = run.read_curves(
+            [
+                *keys,
+                "protected_attribute",
+                "risk_objective",
+                *overall_columns,
+                *[column for columns in columns_of.values() for column in columns],
+            ]
+        )
+        curves = curves[curves["risk_objective"] == RISK_OBJECTIVE]
+        baseline = curves[curves["protected_attribute"] == SHARED_GROUP]
+        baseline = baseline[baseline["method"] == BASELINE_METHOD]
+        stratified = curves[curves["method"].isin(methods)]
+        # One row per method, repetition and budget: the overall columns of the run
+        # stratified by `STRATIFICATION_ATTRIBUTE`, then the group columns of each attribute
+        # from the run stratified by it.
+        merged = stratified.loc[
+            stratified["protected_attribute"] == STRATIFICATION_ATTRIBUTE,
+            [*keys, *overall_columns],
+        ]
+        for attribute, columns in columns_of.items():
+            of_attribute = stratified.loc[
+                stratified["protected_attribute"] == attribute, [*keys, *columns]
+            ]
+            merged = merged.merge(of_attribute, on=keys, validate="one_to_one")
+        frames.append(
+            pd.concat([baseline[merged.columns], merged], ignore_index=True).assign(
+                disease=run.setting.disease, surrogate_tier=tier
             )
         )
     if not frames:

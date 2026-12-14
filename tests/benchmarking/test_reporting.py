@@ -36,6 +36,7 @@ from active_testing_benchmark.reporting.suite import (
     Setting,
     SuiteError,
     load_suite,
+    stratified_subgroup_curves,
 )
 from active_testing_benchmark.reporting.suite import evaluation_split as suite_evaluation_split
 from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
@@ -275,6 +276,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "wilcoxon_vs_uniform.csv",
         "subgroup_ratio_summary_kossen.csv",
         "subgroup_ratio_summary_ppat.csv",
+        "subgroup_ratio_summary_stratified.csv",
         "surrogate_quality.csv",
         "provenance.json",
     }
@@ -702,6 +704,42 @@ def test_subgroup_ratio_summary_leaves_out_the_budgets_where_a_group_is_fully_la
         )
     assert collapsed.set_index("group").loc["race=asian", "geo_mean_ratio"] == 0.0
     assert "n_budgets_fully_labeled" not in collapsed.columns
+
+
+def test_stratified_subgroup_curves_take_each_group_from_the_run_stratified_by_its_attribute(
+    suite_dir,
+):
+    with pytest.warns(LegacySuiteWarning):
+        suite = load_suite(suite_dir)
+    methods = statistics.SURROGATE_FREE_METHODS
+    curves = stratified_subgroup_curves(
+        suite, ("gender", "race"), methods, statistics.NO_SURROGATE_TIER
+    )
+
+    # One tier run per disease is read: four repetitions, two budgets and three methods.
+    assert set(curves["surrogate_tier"]) == {statistics.NO_SURROGATE_TIER}
+    assert set(curves["method"]) == {statistics.BASELINE, *methods}
+    assert len(curves) == 2 * 4 * 2 * 3
+    # Black patients get half of the labels in the rows stratified on race, none in those
+    # stratified on gender and a quarter in the shared rows of uniform sampling.
+    stratified = curves[curves["method"].isin(methods)]
+    assert (stratified["n_labels_race=black"] == stratified["n_labels"] // 2).all()
+    uniform = curves[curves["method"] == statistics.BASELINE]
+    assert (uniform["n_labels_race=black"] == uniform["n_labels"] // 4).all()
+
+    with pytest.raises(SuiteError, match="stratified by gender"):
+        stratified_subgroup_curves(suite, ("race",), methods, statistics.NO_SURROGATE_TIER)
+
+
+def test_report_writes_the_subgroup_ratios_of_the_stratified_baselines(suite_dir):
+    run_report(suite_dir)
+
+    summary = pd.read_csv(suite_dir / "analysis" / "subgroup_ratio_summary_stratified.csv")
+    assert set(summary["method"]) == set(statistics.SURROGATE_FREE_METHODS)
+    # Per disease and method: the overall risk, the one subgroup and the mean over groups.
+    assert len(summary) == 2 * 2 * 3
+    assert set(summary["surrogate_tier"]) == {statistics.NO_SURROGATE_TIER}
+    assert {"n_budgets_fully_labeled", "fully_labeled_from", "p", "p_holm"} <= set(summary.columns)
 
 
 def test_subgroup_ratio_summary_keeps_a_left_out_group_as_a_row_without_estimates():

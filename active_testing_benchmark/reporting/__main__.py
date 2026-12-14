@@ -28,6 +28,7 @@ from active_testing_benchmark.reporting.suite import (
     estimation_errors,
     label_allocation_curves,
     load_suite,
+    stratified_subgroup_curves,
     subgroup_curves,
     surrogate_diagnostics,
     surrogate_quality_errors,
@@ -35,6 +36,8 @@ from active_testing_benchmark.reporting.suite import (
 
 # Surrogate-based sampling methods of the subgroup analysis, by the name in their outputs.
 SUBGROUP_METHODS = {"kossen": "KossenActiveTesting", "ppat": "PredictionPoweredActiveTesting"}
+# The subgroup summary of the stratified baselines.
+STRATIFIED_SUBGROUP_FILENAME = "subgroup_ratio_summary_stratified.csv"
 
 
 def write_ase_and_rank_tests(
@@ -118,6 +121,9 @@ def write_outputs(
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
     subgroups = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     written += write_subgroup_outputs(suite.analysis_dir, subgroups, counts, summary, n_boot, seed)
+    written += write_stratified_subgroup_summary(
+        suite.analysis_dir, stratified_curves(suite), n_boot, seed
+    )
     allocation_curves = label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
     written += write_appendix_tables(suite.analysis_dir, allocation_curves, diagnostics)
     written += loss_distribution.write_loss_distribution(suite)
@@ -218,6 +224,9 @@ def write_seed_set_outputs(
         seeds, lambda suite: subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     )
     written += write_subgroup_outputs(analysis_dir, subgroups, counts, summary, n_boot, seed)
+    written += write_stratified_subgroup_summary(
+        analysis_dir, seed_set.across_seeds(seeds, stratified_curves), n_boot, seed
+    )
     allocation_curves = seed_set.across_seeds(
         seeds, lambda suite: label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
     )
@@ -388,6 +397,50 @@ def write_subgroup_outputs(
             f"subgroup_ratio_intervals_{name}",
         )
     return written
+
+
+def stratified_curves(suite: ExperimentSuite) -> pd.DataFrame:
+    """The subgroup curves of the stratified baselines and uniform sampling of one suite."""
+    return stratified_subgroup_curves(
+        suite,
+        statistics.SUBGROUP_ATTRIBUTES,
+        statistics.SURROGATE_FREE_METHODS,
+        statistics.NO_SURROGATE_TIER,
+    )
+
+
+def write_stratified_subgroup_summary(
+    analysis_dir: Path, curves: pd.DataFrame, n_boot: int, seed: int
+) -> list[Path]:
+    """Write `STRATIFIED_SUBGROUP_FILENAME`, the subgroup ratios of the stratified baselines.
+
+    The subgroup figures show the surrogate methods only. This table records how the two
+    stratified baselines compare with uniform sampling on the same groups, under the same
+    label rule and bootstrap as `write_subgroup_outputs`. Each reporting group is estimated
+    from the run stratified by its own attribute (`suite.stratified_subgroup_curves`).
+    Balanced stratified sampling labels every member of a small group well before the
+    largest budget, after which its estimate is exact, so those budgets are left out of the
+    ratio and counted in `n_budgets_fully_labeled` instead
+    (`statistics.subgroup_ratio_summary` with `exclude_fully_labeled`). The Holm adjustment
+    is within each method, like that of a subgroup figure.
+    """
+    summaries = [
+        statistics.subgroup_ratio_summary(
+            curves,
+            method,
+            n_boot=n_boot,
+            seed=seed,
+            tiers=(statistics.NO_SURROGATE_TIER,),
+            exclude_fully_labeled=True,
+        ).assign(method=method)
+        for method in statistics.SURROGATE_FREE_METHODS
+    ]
+    summary = pd.concat(summaries, ignore_index=True)
+    leading = ["disease", "method"]
+    summary = summary[[*leading, *[c for c in summary.columns if c not in leading]]]
+    path = analysis_dir / STRATIFIED_SUBGROUP_FILENAME
+    summary.to_csv(path, index=False)
+    return [path]
 
 
 def main(argv: list[str] | None = None) -> None:
