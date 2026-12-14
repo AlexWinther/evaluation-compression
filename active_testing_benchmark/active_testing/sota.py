@@ -838,8 +838,8 @@ class PredictionPoweredActiveTesting(ActiveEvaluationMethod):
             )
             # Self-normalised (Hajek) LURE mean over the group's acquired members, as in
             # KossenActiveTesting.estimate: divide by the summed LURE weights rather than
-            # by n * N_g / N, which removes the variance from the random group count at
-            # the cost of an O(1/n) bias.
+            # by n * N_g / N, so that with a uniform proposal the estimate is the group
+            # sample mean of uniform sampling. It has an O(1/n) bias in exchange.
             group_weights = lure_weights[group_mask]
             subgroup_risks[group] = float(
                 np.dot(group_weights, centered_losses_g) / np.sum(group_weights)

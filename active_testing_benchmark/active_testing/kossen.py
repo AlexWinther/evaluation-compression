@@ -395,12 +395,14 @@ class KossenActiveTesting(ActiveEvaluationMethod):
         # Group risks are self-normalised (Hajek) LURE means: the LURE-weighted loss
         # sum over a group's acquired members divided by the sum of their LURE
         # weights. Both sums estimate N_g / N times their target, so the ratio is a
-        # consistent group-risk estimate. Dividing by the known N_g instead
-        # (Horvitz-Thompson) is exactly unbiased, but then the random number of labels
-        # that land in the group adds variance proportional to the squared group
-        # risk, which made it worse than uniform sampling on glaucoma subgroups. The
-        # ratio has an O(1/n) bias in exchange (Sarndal et al., 1992, Sec. 5.7).
-        # Groups without acquired labels stay undefined.
+        # consistent group-risk estimate. With a uniform proposal every weight is one
+        # and this is the group sample mean of uniform sampling, so a subgroup
+        # difference from uniform sampling comes from the proposal, not the estimator.
+        # Dividing by the expected weight sum n * N_g / N instead (Horvitz-Thompson) is
+        # exactly unbiased but does not reduce to the group sample mean, since the
+        # number of labels that land in the group is random. The ratio has an O(1/n)
+        # bias in exchange (Sarndal et al., 1992, Sec. 5.7). Groups without acquired
+        # labels stay undefined.
         selected = state["selected_order"]
 
         subgroup_risks = {}
