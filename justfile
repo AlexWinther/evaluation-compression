@@ -38,6 +38,10 @@ data disease="dr" *args: requirements
 fairvision-metadata disease="dr" *args: requirements
     dataset_disease="$1"; shift; uv run python -m active_testing_benchmark.dataset --disease "$dataset_disease" --metadata-only "$@"
 
+# Count patients shared by DR and glaucoma from the authors' pinned PatientOverlap table
+cross-disease-overlap *args: requirements
+    uv run python -m active_testing_benchmark.experiments.cross_disease_overlap "$@"
+
 # Run the new AT development benchmark; accepts experiment CLI flags
 experiment *args: requirements
     uv run python -m active_testing_benchmark.experiments.at_benchmarking "$@"
