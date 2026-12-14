@@ -636,6 +636,74 @@ def test_subgroup_ratio_summary_compares_a_group_only_where_it_has_more_than_15_
     assert (black["first_n_labels"], black["n_budgets"]) == (60, 1)
 
 
+def fully_labeled_curves():
+    """Curves of uniform and balanced stratified sampling for one group of 30 pool members.
+
+    Ten repetitions at budgets 40, 60, 80 and 100. Uniform labels 20 members at every budget.
+    Balanced labels 20 at the first two budgets and all 30 from 80 labels on, where its error
+    is exactly zero. Before that its error is half of uniform's.
+    """
+    rows = []
+    for repetition in range(1, 11):
+        for method in ("UniformSampleMean", "StratifiedSampleMeanBalanced"):
+            for n_labels in (40, 60, 80, 100):
+                balanced = method != statistics.BASELINE
+                labels = 30 if balanced and n_labels >= 80 else 20
+                error = 0.1 * repetition * (0.5 if balanced else 1.0)
+                group_error = 0.0 if labels == 30 else error
+                rows.append(
+                    {
+                        "disease": "dr",
+                        "surrogate_tier": statistics.NO_SURROGATE_TIER,
+                        "repetition": repetition,
+                        "n_labels": n_labels,
+                        "method": method,
+                        "pool_size": 200,
+                        "risk": 0.5 + error,
+                        "reference_risk": 0.5,
+                        "risk race=asian": 0.3 + group_error,
+                        "reference_risk race=asian": 0.3,
+                        "n_labels_race=asian": labels,
+                        "pool_n_race=asian": 30,
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def test_subgroup_ratio_summary_leaves_out_the_budgets_where_a_group_is_fully_labeled():
+    tiers = (statistics.NO_SURROGATE_TIER,)
+    summary = statistics.subgroup_ratio_summary(
+        fully_labeled_curves(),
+        "StratifiedSampleMeanBalanced",
+        n_boot=50,
+        seed=0,
+        tiers=tiers,
+        exclude_fully_labeled=True,
+    )
+
+    assert set(summary["surrogate_tier"]) == set(tiers)
+    asian = summary.set_index("group").loc["race=asian"]
+    # The group is compared at 40 and 60 labels, where half the error is a quarter of the MSE.
+    # At 80 and 100 labels every member is labeled, the error is zero and no ratio exists.
+    assert (asian["first_n_labels"], asian["n_budgets"]) == (40, 2)
+    assert asian["geo_mean_ratio"] == pytest.approx(0.25)
+    assert (asian["n_budgets_fully_labeled"], asian["fully_labeled_from"]) == (2, 80)
+    # The overall risk is never fully labeled.
+    overall = summary.set_index("group").loc[statistics.OVERALL_GROUP]
+    assert (overall["n_budgets"], overall["n_budgets_fully_labeled"]) == (4, 0)
+    assert np.isnan(overall["fully_labeled_from"])
+
+    # Without the option, the exact estimates enter as a zero MSE and the ratio collapses.
+    with warnings.catch_warnings():
+        # The logarithm of the zero MSE warns, which is the collapse this option prevents.
+        warnings.simplefilter("ignore", RuntimeWarning)
+        collapsed = statistics.subgroup_ratio_summary(
+            fully_labeled_curves(), "StratifiedSampleMeanBalanced", n_boot=50, seed=0, tiers=tiers
+        )
+    assert collapsed.set_index("group").loc["race=asian", "geo_mean_ratio"] == 0.0
+    assert "n_budgets_fully_labeled" not in collapsed.columns
+
+
 def test_subgroup_ratio_summary_keeps_a_left_out_group_as_a_row_without_estimates():
     curves = subgroup_curves(kossen_scale=0.5)
     summary = statistics.subgroup_ratio_summary(curves, "KossenActiveTesting", n_boot=50, seed=0)

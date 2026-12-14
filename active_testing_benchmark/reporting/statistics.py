@@ -593,6 +593,25 @@ def _subgroup_label_matrix(curves: pd.DataFrame, method: str, group: str) -> pd.
     )
 
 
+def _subgroup_pool_matrix(curves: pd.DataFrame, method: str, group: str) -> pd.DataFrame:
+    """Members of one reporting group in the pool, repetitions by budget."""
+    rows = curves[curves["method"] == method]
+    return rows.pivot(index=repetition_index(curves), columns="n_labels", values=f"pool_n_{group}")
+
+
+def _compared_budgets(
+    counted: np.ndarray, seed_rows: list[np.ndarray], label_coverage: float
+) -> np.ndarray:
+    """The budgets at which a group is compared, one boolean per budget.
+
+    `counted` says for every repetition and budget whether the group counts. A budget is
+    compared when the group counts in at least `label_coverage` of the repetitions of every
+    model seed in `seed_rows` (one group of rows for a single suite). The smallest share
+    decides, so the rule holds for each model.
+    """
+    return np.min([counted[rows].mean(axis=0) for rows in seed_rows], axis=0) >= label_coverage
+
+
 def _compared_log_mse(errors: np.ndarray, counted: np.ndarray, weights: np.ndarray) -> np.ndarray:
     """Log MSE per budget over the repetitions that count towards the subgroup comparison.
 
@@ -665,6 +684,8 @@ def subgroup_ratio_summary(
     label_coverage: float = SUBGROUP_LABEL_COVERAGE,
     n_boot: int = N_BOOT,
     seed: int = BOOTSTRAP_SEED,
+    tiers: tuple[str, ...] = SUBGROUP_TIERS,
+    exclude_fully_labeled: bool = False,
 ) -> pd.DataFrame:
     """Geometric-mean MSE ratio of `method` against `BASELINE` for each subgroup risk.
 
@@ -705,14 +726,26 @@ def subgroup_ratio_summary(
     as in `bootstrap_log_mse`. The label rule then holds per model: a group is compared at a
     budget only when it counts in at least `label_coverage` of the repetitions of every
     model seed, so that every model contributes to every compared budget.
+
+    `tiers` names the `surrogate_tier` values of `curves` to summarise. The surrogate
+    methods use both tiers. The stratified baselines use no surrogate and pass the single
+    tier of `suite.stratified_subgroup_curves`.
+
+    `exclude_fully_labeled` handles a method that can label a whole group, which balanced
+    stratified sampling does for the small groups. Once every member of a group is labeled,
+    the subgroup estimate equals the reference risk, the squared error is exactly zero and
+    the MSE ratio is undefined. With the option set, a repetition counts at a budget only
+    while `method` has labeled fewer members of the group than the pool holds, so such
+    budgets fall under the same `label_coverage` rule as budgets with too few labels. The
+    summary then also has the columns `n_budgets_fully_labeled`, the budgets that pass the
+    label rule but are dropped because the group is fully labeled too often, and
+    `fully_labeled_from`, the smallest of them (empty when there is none).
     """
     rng = np.random.default_rng(seed)
     rows = []
     for disease, in_disease in curves.groupby("disease"):
-        by_tier = {
-            tier: in_disease[in_disease["surrogate_tier"] == tier] for tier in SUBGROUP_TIERS
-        }
-        repetitions = _subgroup_error_matrix(by_tier[SUBGROUP_TIERS[0]], BASELINE, None).index
+        by_tier = {tier: in_disease[in_disease["surrogate_tier"] == tier] for tier in tiers}
+        repetitions = _subgroup_error_matrix(by_tier[tiers[0]], BASELINE, None).index
         resampling = _draw_repetition_resampling(repetitions, rng, n_boot)
         seed_rows = resampling.seed_rows
         groups = [
@@ -720,8 +753,8 @@ def subgroup_ratio_summary(
             for column in in_disease.columns
             if column.startswith("reference_risk ")
         ]
-        group_estimates: dict[str, list[float]] = {tier: [] for tier in SUBGROUP_TIERS}
-        group_replicates: dict[str, list[np.ndarray]] = {tier: [] for tier in SUBGROUP_TIERS}
+        group_estimates: dict[str, list[float]] = {tier: [] for tier in tiers}
+        group_replicates: dict[str, list[np.ndarray]] = {tier: [] for tier in tiers}
         for group in [None, *groups]:
             pool_n = in_disease["pool_size" if group is None else f"pool_n_{group}"].mean()
             # The columns that name the group, shared by its compared and left-out rows.
@@ -732,45 +765,66 @@ def subgroup_ratio_summary(
             }
             errors = {
                 (tier, name): _subgroup_error_matrix(by_tier[tier], name, group).to_numpy()
-                for tier in SUBGROUP_TIERS
+                for tier in tiers
                 for name in (method, BASELINE)
             }
-            n_labels = _subgroup_error_matrix(by_tier[SUBGROUP_TIERS[0]], BASELINE, group).columns
+            n_labels = _subgroup_error_matrix(by_tier[tiers[0]], BASELINE, group).columns
+            # Budgets that pass the label rule but are dropped because the group is fully
+            # labeled too often. Only filled with `exclude_fully_labeled`.
+            fully_labeled = np.zeros(len(n_labels), dtype=bool)
             if group is None:
                 # The overall risk rests on every acquired label, which is the budget itself, so
                 # the label rule keeps the same budgets in every repetition.
                 counted = np.broadcast_to(
                     np.asarray(n_labels) > label_threshold,
-                    errors[(SUBGROUP_TIERS[0], BASELINE)].shape,
+                    errors[(tiers[0], BASELINE)].shape,
                 )
             else:
                 counted = np.all(
                     [
                         _subgroup_label_matrix(by_tier[tier], name, group).to_numpy()
                         > label_threshold
-                        for tier in SUBGROUP_TIERS
+                        for tier in tiers
                         for name in (method, BASELINE)
                     ],
                     axis=0,
                 )
+                if exclude_fully_labeled:
+                    passes_label_rule = _compared_budgets(counted, seed_rows, label_coverage)
+                    counted = counted & np.all(
+                        [
+                            _subgroup_label_matrix(by_tier[tier], method, group).to_numpy()
+                            < _subgroup_pool_matrix(by_tier[tier], method, group).to_numpy()
+                            for tier in tiers
+                        ],
+                        axis=0,
+                    )
+                    fully_labeled = passes_label_rule & ~_compared_budgets(
+                        counted, seed_rows, label_coverage
+                    )
+            if exclude_fully_labeled:
+                group_columns = {
+                    **group_columns,
+                    "n_budgets_fully_labeled": int(fully_labeled.sum()),
+                    "fully_labeled_from": (
+                        int(n_labels[fully_labeled].min()) if fully_labeled.any() else np.nan
+                    ),
+                }
             # The share of counted repetitions per budget, for one suite or for every model
             # seed. The smallest share decides, so the rule holds for each model.
-            compared = (
-                np.min([counted[rows_].mean(axis=0) for rows_ in seed_rows], axis=0)
-                >= label_coverage
-            )
+            compared = _compared_budgets(counted, seed_rows, label_coverage)
             if not compared.any():
                 # Left out at every budget: a row per tier records the exclusion, with no
                 # estimates, so it joins neither the Holm family nor the across-group mean.
                 rows += [
                     {"disease": disease, "surrogate_tier": tier, **group_columns, "n_budgets": 0}
-                    for tier in SUBGROUP_TIERS
+                    for tier in tiers
                 ]
                 continue
             counted = counted[:, compared]
             errors = {key: error[:, compared] for key, error in errors.items()}
 
-            for tier in SUBGROUP_TIERS:
+            for tier in tiers:
                 method_errors, baseline_errors = errors[(tier, method)], errors[(tier, BASELINE)]
                 estimate = (
                     resampling.log_mse(method_errors, counted)
@@ -797,7 +851,7 @@ def subgroup_ratio_summary(
                         "p": bootstrap_p_value(replicates, n_boot),
                     }
                 )
-        for tier in SUBGROUP_TIERS:
+        for tier in tiers:
             if not group_estimates[tier]:
                 continue
             across_group_replicates = np.mean(group_replicates[tier], axis=0)
