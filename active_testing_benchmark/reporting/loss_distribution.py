@@ -285,6 +285,11 @@ def seed_set_concentration_numbers(
     - `top_loss_share_mean`, `_min`, `_max`: the share of a model's loss in its costliest
       `top_fraction` of images (`loss_concentration_numbers`), over the models.
     - `mean_loss_top_share`: that share for the per-image loss averaged over the models.
+    - `top_misclassified_share_mean`: the share of a model's costliest `top_fraction` of
+      images that it misclassifies, as the mean over the models.
+    - `top_median_wrong_class_confidence_mean`, `_min`, `_max`: the median probability that a
+      model gives its predicted, wrong class over those misclassified images
+      (`loss_concentration_numbers`), over the models.
     - `top_overlap`: the mean share of images that the costliest `top_fraction` of two models
       have in common, over every pair of models. It is 1 when all models are wrong on the
       same images and near `top_fraction` when their costly images are unrelated.
@@ -298,8 +303,18 @@ def seed_set_concentration_numbers(
     losses = loss_matrix(tables)
     n_images, n_models = losses.shape
     count = top_fraction_count(n_images, top_fraction)
-    per_model = [loss_concentration_numbers(table, top_fraction) for table in tables]
+    # The costliest images whose errors are described are the costliest `top_fraction` of each
+    # model, so the count follows the size of the evaluation source.
+    per_model = [
+        loss_concentration_numbers(table, top_fraction, costliest_n=count) for table in tables
+    ]
     shares = np.array([numbers["top_loss_share"] for numbers in per_model])
+    misclassified_shares = np.array(
+        [numbers["costliest_misclassified"] / numbers["costliest_n"] for numbers in per_model]
+    )
+    wrong_class_confidences = np.array(
+        [numbers["costliest_median_wrong_class_confidence"] for numbers in per_model]
+    )
     counts = top_image_counts(losses, top_fraction)
     # Two models share the images both place among their costliest. Summing the pairs per
     # image counts every such pair once.
@@ -319,6 +334,10 @@ def seed_set_concentration_numbers(
         "top_loss_share_min": float(shares.min()),
         "top_loss_share_max": float(shares.max()),
         "mean_loss_top_share": float(mean_loss.nlargest(count).sum() / mean_loss.sum()),
+        "top_misclassified_share_mean": float(misclassified_shares.mean()),
+        "top_median_wrong_class_confidence_mean": float(np.nanmean(wrong_class_confidences)),
+        "top_median_wrong_class_confidence_min": float(np.nanmin(wrong_class_confidences)),
+        "top_median_wrong_class_confidence_max": float(np.nanmax(wrong_class_confidences)),
         "top_overlap": float(shared_pairs / (n_pairs * count)) if n_pairs else float("nan"),
         "stable_top_images": int(stable.sum()),
         "stable_top_positive_share": float(labels[stable].mean()) if stable.any() else np.nan,

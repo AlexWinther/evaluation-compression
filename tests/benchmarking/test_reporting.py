@@ -2085,6 +2085,12 @@ def test_seed_set_concentration_numbers_tell_shared_costly_images_from_model_spe
     assert numbers["stable_top_images"] == 1
     assert numbers["image_variance_share"] == pytest.approx(1.0)
     assert numbers["top_loss_share_mean"] == pytest.approx(5.0 / 6.9)
+    # The one costliest image of each model is misclassified, with the confidence in the
+    # wrong class that its loss of 5 implies.
+    assert numbers["top_misclassified_share_mean"] == pytest.approx(1.0)
+    for statistic in ("mean", "min", "max"):
+        confidence = numbers[f"top_median_wrong_class_confidence_{statistic}"]
+        assert confidence == pytest.approx(1 - np.exp(-5.0))
 
     # Two models that are each wrong on another image share no costly image, and the
     # variation of the loss lies between the models rather than between the images.
