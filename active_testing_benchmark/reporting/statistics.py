@@ -409,6 +409,66 @@ def ratio_curves(
     return pd.concat(frames, ignore_index=True)
 
 
+def uniform_equivalent_labels(
+    mse_ratio: np.ndarray, n_labels: np.ndarray, pool_size: np.ndarray
+) -> np.ndarray:
+    """Labels that uniform sampling needs to reach the MSE of a method.
+
+    Uniform sampling of M labels without replacement from a pool of N images has an MSE
+    proportional to 1/M - 1/N (Cochran, 1977, Thm. 2.2, see `uniform_exact`). A method with
+    MSE ratio r at M labels therefore has an MSE proportional to r * (1/M - 1/N), which
+    uniform sampling reaches with
+
+        M_uniform = 1 / (r * (1/M - 1/N) + 1/N)
+
+    labels. A ratio of one gives M itself. Once the whole pool is labeled (M = N) uniform
+    sampling has no error left and the ratio is 0/0, so the answer is N whatever the ratio.
+    The result is not rounded to whole labels.
+    """
+    mse_ratio, n_labels, pool_size = (
+        np.asarray(values, dtype=float) for values in (mse_ratio, n_labels, pool_size)
+    )
+    scaled_mse = np.where(n_labels == pool_size, 0.0, mse_ratio * (1 / n_labels - 1 / pool_size))
+    return 1 / (scaled_mse + 1 / pool_size)
+
+
+# The bound of the MSE ratio behind each column suffix of `label_savings`. Savings fall as the
+# ratio grows, so the upper bound of the ratio gives the lower bound of the savings.
+SAVINGS_RATIO_COLUMNS = {
+    "": "mse_ratio",
+    "_lo": "hi",
+    "_hi": "lo",
+    "_sim_lo": "sim_hi",
+    "_sim_hi": "sim_lo",
+}
+
+
+def label_savings(curves: pd.DataFrame, pool_sizes: dict[str, int]) -> pd.DataFrame:
+    """Labels that each method saves against uniform sampling at every budget.
+
+    `curves` is the output of `ratio_curves` and `pool_sizes` the evaluation pool size of each
+    disease (`suite.pool_sizes`). The savings restate the MSE ratio and are not a new
+    estimate: after M labels, uniform sampling would need `uniform_equivalent_labels` to reach
+    the method's MSE. `labels_saved` is M_uniform - M, and `share_saved` is
+    (M_uniform - M) / M_uniform, the share of uniform sampling's labels that the method does
+    without. Negative savings mean that the method needs more labels than uniform sampling.
+
+    Both are monotone in the ratio, so the interval bounds of the ratio convert directly and
+    savings above zero mean the same as a ratio below one. Returns the columns of `curves`
+    with `n_labels`, `pool_size`, `labels_saved` and `share_saved`, the last two each with
+    the suffixes `_lo` and `_hi` (pointwise interval) and `_sim_lo` and `_sim_hi`
+    (simultaneous band). As in `ratio_curves`, surrogate-free methods appear in every tier.
+    """
+    pool_size = curves["disease"].map(pool_sizes)
+    n_labels = (curves["budget"] * pool_size).round().astype(int)
+    savings = curves.assign(n_labels=n_labels, pool_size=pool_size)
+    for suffix, ratio_column in SAVINGS_RATIO_COLUMNS.items():
+        uniform_labels = uniform_equivalent_labels(curves[ratio_column], n_labels, pool_size)
+        savings[f"labels_saved{suffix}"] = uniform_labels - n_labels
+        savings[f"share_saved{suffix}"] = 1 - n_labels / uniform_labels
+    return savings
+
+
 # The method whose RMSE is compared with uniform sampling in the ASE crossover.
 ASE = "ActiveSurrogateEstimator"
 

@@ -543,6 +543,10 @@ method beats uniform sampling.
 | `ratio_table.csv` | The same comparisons at full precision, with Holm-adjusted p-values |
 | `ratio_intervals` | Geometric-mean MSE ratio with its interval, for every disease and surrogate tier |
 | `ratio_curves_<tier>` | MSE ratio against budget with a simultaneous band, one figure per surrogate tier (`cheap`, `expensive`) |
+| `label_savings_table.tex` | Labels that PPAT with the deep ensemble saves against uniform sampling, as a number and as a percentage of uniform's labels, at 10%, 20%, 30% and 50% of the pool (100, 200, 300 and 500 labels of the final pools), with pointwise 95% intervals |
+| `label_savings_table.csv` | The same savings for every method, surrogate tier and budget, with the pointwise intervals and the simultaneous bands |
+| `label_savings_<tier>` | Labels saved by Kossen and PPAT against budget (number on top, percentage below) with a simultaneous band, one figure per surrogate tier |
+| `label_savings_ase` | The same figure for the expensive surrogate tier with ASE added |
 | `ase_rmse` | RMSE of ASE and uniform sampling against budget, with crossovers |
 | `ase_crossover.csv` | First budget from which uniform sampling stays better than ASE |
 | `friedman.csv` | Friedman test over repetitions, per disease and surrogate tier |

@@ -370,6 +370,128 @@ def write_ratio_figures(
     return written
 
 
+# The two rows of the label savings figures: column of `statistics.label_savings` -> axis label.
+LABEL_SAVINGS_ROWS = {
+    "labels_saved": "Labels saved",
+    "share_saved": "Labels saved (% of uniform's)",
+}
+# Methods of the label savings figure with ASE.
+LABEL_SAVINGS_ASE_METHODS = (*RATIO_CURVE_METHODS, statistics.ASE)
+# Vertical limits of the figure with ASE. ASE's savings fall steeply with the budget (at 500
+# labels of the glaucoma pools it has the error of uniform sampling with fewer than 20), so limits
+# that held its whole curve would flatten the other methods. ASE therefore leaves the panels
+# where it needs far more labels than uniform. The limits of the labels are shares of the
+# pool: -200 to 250 labels for a pool of 1,000.
+ASE_LABELS_SAVED_LIMITS = (-0.2, 0.25)
+ASE_SHARE_SAVED_LIMITS = (-1.0, 1.0)
+
+
+def label_savings_limits(
+    savings: pd.DataFrame, methods: tuple[str, ...] = RATIO_CURVE_METHODS
+) -> dict[str, tuple[float, float]]:
+    """Vertical limits per row of `label_savings_plot` that hold zero and every band."""
+    shown = savings[savings["method"].isin(methods)]
+    return {
+        column: (
+            1.05 * min(shown[f"{column}_sim_lo"].min(), 0),
+            1.05 * max(shown[f"{column}_sim_hi"].max(), 0),
+        )
+        for column in LABEL_SAVINGS_ROWS
+    }
+
+
+def label_savings_plot(
+    savings: pd.DataFrame,
+    methods: tuple[str, ...] = RATIO_CURVE_METHODS,
+    limits: dict[str, tuple[float, float]] | None = None,
+    figsize: tuple[float, float] = (FULL_WIDTH, 5.2),
+) -> Figure:
+    """Labels saved against uniform sampling versus labels acquired, one column per disease.
+
+    `savings` holds the rows of `statistics.label_savings` for one surrogate tier. The top row
+    shows the number of labels saved and the bottom row their share of the labels uniform
+    sampling would need. `limits` gives the vertical limits of each row, and a curve is cut
+    off where it leaves them. By default they hold every band (`label_savings_limits`).
+
+    The shaded area is the simultaneous 95% band, as in `ratio_curve_plot`, because a curve is
+    read over all its budgets at once: the method saves labels with 95% confidence at every
+    budget where its band lies above zero. The label savings table
+    (`tables.label_savings_table_latex`) has the narrower pointwise intervals instead, because
+    each of its cells is read on its own. The two therefore differ at the same budget.
+    """
+    shown = savings[savings["method"].isin(methods)]
+    diseases = present_diseases(shown)
+    limits = limits or label_savings_limits(savings, methods)
+
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(
+            len(LABEL_SAVINGS_ROWS), len(diseases), sharex="col", sharey="row", squeeze=False
+        )
+        for row_axes, (column, axis_label) in zip(axes, LABEL_SAVINGS_ROWS.items()):
+            y_min, y_max = limits[column]
+            for ax, disease in zip(row_axes, diseases):
+                in_disease = shown[shown["disease"] == disease]
+                ax.axhspan(0, y_max, color=BETTER_REGION_COLOR, lw=0, zorder=0)
+                ax.axhline(0, color="black", lw=0.8, zorder=1)
+                for method in methods:
+                    curve = in_disease[in_disease["method"] == method].sort_values("n_labels")
+                    color, line_style = METHOD_STYLES[method]
+                    ax.fill_between(
+                        curve["n_labels"], curve[f"{column}_sim_lo"], curve[f"{column}_sim_hi"],
+                        color=color, alpha=0.15, lw=0,
+                    )  # fmt: skip
+                    ax.plot(
+                        curve["n_labels"], curve[column], color=color, ls=line_style, lw=1.6,
+                        label=METHOD_LABELS[method],
+                    )  # fmt: skip
+                ax.set_ylim(y_min, y_max)
+                ax.set_xlim(0, in_disease["n_labels"].max())
+                ax.tick_params(length=2)
+                sns.despine(ax=ax)
+            row_axes[0].set_ylabel(axis_label)
+        # Written once, where the relative bands are narrow enough to leave the corner free.
+        axes[1, 0].text(
+            0.98, 0.96, "fewer labels than uniform", transform=axes[1, 0].transAxes,
+            ha="right", va="top", fontsize=7.5, color=NEUTRAL_COLOR,
+        )  # fmt: skip
+        axes[1, 0].yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+        for top, bottom, disease in zip(axes[0], axes[1], diseases):
+            pool_size = shown.loc[shown["disease"] == disease, "pool_size"].iloc[0]
+            top.set_title(DISEASE_LABELS[disease], loc="left")
+            bottom.set_xlabel(f"Labels acquired (pool of {pool_size:,})")
+        handles, labels = axes[0, 0].get_legend_handles_labels()
+        figure.legend(
+            handles, labels, loc="lower center", ncol=len(methods), frameon=False,
+            bbox_to_anchor=(0.5, 0.98),
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
+def write_label_savings_figures(directory: Path, savings: pd.DataFrame) -> list[Path]:
+    """Write `label_savings_<tier>` for every surrogate tier, and `label_savings_ase`.
+
+    `savings` is the output of `statistics.label_savings`. The tier figures show Kossen and
+    PPAT, each with its own vertical limits, like `ratio_curves_<tier>`. `label_savings_ase`
+    adds ASE to the expensive tier, with the limits of `ASE_LABELS_SAVED_LIMITS` and
+    `ASE_SHARE_SAVED_LIMITS`.
+    """
+    written = []
+    for tier, in_tier in savings.groupby("surrogate_tier"):
+        figure = label_savings_plot(in_tier)
+        written += save_figure(figure, directory, f"label_savings_{tier}")
+    lower, upper = ASE_LABELS_SAVED_LIMITS
+    pool_size = savings["pool_size"].max()
+    ase_limits = {
+        "labels_saved": (lower * pool_size, upper * pool_size),
+        "share_saved": ASE_SHARE_SAVED_LIMITS,
+    }
+    expensive = savings[savings["surrogate_tier"] == "expensive"]
+    figure = label_savings_plot(expensive, LABEL_SAVINGS_ASE_METHODS, ase_limits)
+    return written + save_figure(figure, directory, "label_savings_ase")
+
+
 # Line style of ASE per surrogate tier in the ASE RMSE figure.
 ASE_TIER_LINE_STYLES = {"cheap": "--", "expensive": "-"}
 # Symbols of the crossover markers in the panel notes: hollow (cheap) and filled (expensive).

@@ -140,6 +140,89 @@ def band_ratio_table_latex(band_summary: pd.DataFrame, alpha: float = ALPHA) -> 
     return "\n".join(lines) + "\n"
 
 
+# The label savings table: PPAT with the deep ensemble, the setting whose MSE ratio is
+# significantly below one in both diseases. The budgets are shares of the pool, like the
+# budget bands and the label allocation (ADR 0001 and 0002), so that they carry over between
+# protocols: 100, 200, 300 and 500 labels of the final pool of 1,000, and 50, 100, 150 and 250
+# labels of the development pool of 500.
+LABEL_SAVINGS_METHOD = "PredictionPoweredActiveTesting"
+LABEL_SAVINGS_TIER = "expensive"
+LABEL_SAVINGS_SHARES = (0.1, 0.2, 0.3, 0.5)
+
+
+def _number_text(value: float, decimals: int) -> str:
+    """A rounded number with a LaTeX minus sign, and without the sign when it rounds to zero."""
+    return f"{value:z.{decimals}f}".replace("-", "$-$")
+
+
+def _savings_text(row: pd.Series, column: str, scale: float, decimals: int) -> str:
+    """The savings in `column` with their pointwise 95% interval, multiplied by `scale`."""
+    value, lo, hi = (
+        _number_text(scale * row[f"{column}{suffix}"], decimals) for suffix in ("", "_lo", "_hi")
+    )
+    return f"{value} [{lo}, {hi}]"
+
+
+def label_savings_table_latex(
+    savings: pd.DataFrame,
+    method: str = LABEL_SAVINGS_METHOD,
+    surrogate_tier: str = LABEL_SAVINGS_TIER,
+    shares: tuple[float, ...] = LABEL_SAVINGS_SHARES,
+) -> str:
+    """Labels saved against uniform sampling by one method: budgets by disease.
+
+    `savings` is the output of `statistics.label_savings`. Each disease has the number of
+    labels saved and the percentage of uniform sampling's labels that this is. The percentage
+    keeps one decimal, so that an interval that just covers zero does not appear to end there.
+
+    The brackets hold the pointwise 95% intervals, because a reader takes each cell on its
+    own. The label savings figures (`figures.label_savings_plot`) show the same savings with
+    simultaneous bands, because a curve is read over all its budgets at once. The bands are
+    wider, so a cell's interval can exclude zero where the band in the figure covers it.
+
+    The rows are the `shares` of the pool, shown as numbers of labels. A share at which the
+    suite has no budget is left out, and a disease without a row's number of labels (when the
+    pool sizes differ) has a dash there. Fails when no share has a budget.
+    """
+    n_labels_at_shares = [(share * savings["pool_size"]).round() for share in shares]
+    at_share = pd.concat(
+        [savings["n_labels"] == n_labels for n_labels in n_labels_at_shares], axis=1
+    ).any(axis=1)
+    shown = savings[
+        at_share & (savings["method"] == method) & (savings["surrogate_tier"] == surrogate_tier)
+    ]
+    if shown.empty:
+        raise ValueError(
+            f"No {surrogate_tier} tier rows of {method} at "
+            f"{', '.join(f'{share:.0%}' for share in shares)} of the pool for the label "
+            "savings table."
+        )
+    diseases = [disease for disease in DISEASE_LABELS if disease in set(shown["disease"])]
+    rows = {(row["disease"], row["n_labels"]): row for _, row in shown.iterrows()}
+    spans = [rf"\multicolumn{{2}}{{c}}{{{DISEASE_LABELS[disease]}}}" for disease in diseases]
+    rules = [rf"\cmidrule(lr){{{2 + 2 * i}-{3 + 2 * i}}}" for i in range(len(diseases))]
+    lines = [
+        rf"\begin{{tabular}}{{r{'cc' * len(diseases)}}}",
+        r"\toprule",
+        " & " + " & ".join(spans) + r" \\",
+        " ".join(rules),
+        "Labels & " + " & ".join([r"Labels saved & Saved (\%)"] * len(diseases)) + r" \\",
+        r"\midrule",
+    ]
+    for n_labels in sorted(set(shown["n_labels"])):
+        entries = []
+        for disease in diseases:
+            row = rows.get((disease, n_labels))
+            if row is None:
+                entries += ["--", "--"]
+                continue
+            entries.append(_savings_text(row, "labels_saved", scale=1, decimals=0))
+            entries.append(_savings_text(row, "share_saved", scale=100, decimals=1))
+        lines.append(f"{n_labels} & " + " & ".join(entries) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines) + "\n"
+
+
 # Method names of the allocation table, which also shows uniform sampling.
 ALLOCATION_METHOD_LABELS = {BASELINE: "Uniform", **METHOD_LABELS}
 

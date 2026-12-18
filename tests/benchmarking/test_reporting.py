@@ -36,6 +36,7 @@ from active_testing_benchmark.reporting.suite import (
     Setting,
     SuiteError,
     load_suite,
+    pool_sizes,
     stratified_subgroup_curves,
 )
 from active_testing_benchmark.reporting.suite import evaluation_split as suite_evaluation_split
@@ -221,6 +222,9 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "ratio_intervals",
         "ratio_curves_cheap",
         "ratio_curves_expensive",
+        "label_savings_cheap",
+        "label_savings_expensive",
+        "label_savings_ase",
         "band_ratio_intervals",
         "subgroup_ratio_intervals_kossen",
         "subgroup_ratio_intervals_ppat",
@@ -266,7 +270,13 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
     # Every output by name, and nothing else besides the copied benchmark run.
     copied_run = {path.name for path in suite_dir.glob("dr-forest-*")}
     outputs = {path.name for path in (suite_dir / "analysis").iterdir()} - copied_run
-    table_names = ("ratio_table", "band_ratio_table", "allocation_table", "diagnostics_table")
+    table_names = (
+        "ratio_table",
+        "label_savings_table",
+        "band_ratio_table",
+        "allocation_table",
+        "diagnostics_table",
+    )
     assert outputs == {
         *(f"{table}.{suffix}" for table in table_names for suffix in ("tex", "csv")),
         *(f"{figure}.{suffix}" for figure in (*figures, "ase_rmse") for suffix in ("pdf", "png")),
@@ -1278,6 +1288,131 @@ def test_diagnostics_table_shows_the_four_real_settings_with_predicted_variance_
 ASE_BUDGETS = (0.1, 0.2, 0.3, 0.4)
 
 
+def ratio_curve_rows(mse_ratio, budgets=(0.1, 0.2, 0.3, 0.5), **bounds):
+    """Rows of `statistics.ratio_curves` for PPAT, with the same ratio at every budget.
+
+    Covers both diseases in the expensive tier. `bounds` replaces the interval bounds, which
+    equal the ratio by default.
+    """
+    ratios = {"mse_ratio": mse_ratio, "lo": mse_ratio, "hi": mse_ratio}
+    ratios |= {"sim_lo": mse_ratio, "sim_hi": mse_ratio, **bounds}
+    return pd.DataFrame(
+        [
+            {
+                "disease": disease,
+                "surrogate_tier": "expensive",
+                "method": "PredictionPoweredActiveTesting",
+                "budget": budget,
+                **ratios,
+            }
+            for disease in SEEDS
+            for budget in budgets
+        ]
+    )
+
+
+def test_label_savings_are_zero_at_a_ratio_of_one():
+    savings = statistics.label_savings(ratio_curve_rows(1.0), {"dr": 1000, "glaucoma": 500})
+
+    # The number of labels follows the pool size of each disease.
+    n_labels = savings.groupby("disease")["n_labels"].apply(list)
+    assert n_labels["dr"] == [100, 200, 300, 500]
+    assert n_labels["glaucoma"] == [50, 100, 150, 250]
+    for column in ("labels_saved", "share_saved"):
+        for suffix in statistics.SAVINGS_RATIO_COLUMNS:
+            assert savings[f"{column}{suffix}"].to_numpy() == pytest.approx(0, abs=1e-9)
+
+
+def test_label_savings_match_hand_computed_values_and_swap_the_interval_bounds():
+    curves = ratio_curve_rows(0.5, budgets=(0.2,), lo=0.25, hi=1.0, sim_lo=0.125, sim_hi=2.0)
+
+    row = statistics.label_savings(curves, {"dr": 1000, "glaucoma": 1000}).iloc[0]
+
+    # At 200 of 1,000 labels, 1/M - 1/N is 0.004. Half of it plus 1/N is 0.003, so uniform
+    # sampling needs 1000 / 3 labels.
+    assert row["labels_saved"] == pytest.approx(1000 / 3 - 200)
+    assert row["share_saved"] == pytest.approx(0.4)
+    # The upper ratio bound gives the lower savings bound and the other way around. Ratios of
+    # 0.25, 1, 0.125 and 2 match uniform sampling with 500, 200, 2000 / 3 and 1000 / 9 labels.
+    assert row["labels_saved_lo"] == pytest.approx(0, abs=1e-9)
+    assert row["labels_saved_hi"] == pytest.approx(300)
+    assert row["share_saved_hi"] == pytest.approx(0.6)
+    assert row["labels_saved_sim_lo"] == pytest.approx(1000 / 9 - 200)
+    assert row["share_saved_sim_lo"] == pytest.approx(-0.8)
+    assert row["labels_saved_sim_hi"] == pytest.approx(2000 / 3 - 200)
+
+
+def test_label_savings_are_zero_once_the_whole_pool_is_labeled():
+    # Every method is exact there, so the ratio is 0/0 and recorded as missing.
+    curves = ratio_curve_rows(np.nan, budgets=(1.0,))
+
+    savings = statistics.label_savings(curves, {"dr": 1000, "glaucoma": 500})
+
+    assert savings["n_labels"].tolist() == [1000, 500]
+    for suffix in statistics.SAVINGS_RATIO_COLUMNS:
+        assert savings[f"labels_saved{suffix}"].to_numpy() == pytest.approx(0, abs=1e-9)
+        assert savings[f"share_saved{suffix}"].to_numpy() == pytest.approx(0, abs=1e-9)
+
+
+def test_label_savings_table_shows_the_pointwise_interval_at_fixed_shares_of_the_pool():
+    # The budget of 25% is not one of the table's shares, and 30% and 50% are not in the suite.
+    curves = ratio_curve_rows(
+        0.5, budgets=(0.1, 0.2, 0.25), lo=0.25, hi=2.0, sim_lo=0.125, sim_hi=4.0
+    )
+    savings = statistics.label_savings(curves, {"dr": 1000, "glaucoma": 1000})
+
+    latex = tables.label_savings_table_latex(savings)
+
+    assert "200 & " + " & ".join(["133 [$-$89, 300] & 40.0 [$-$80.0, 60.0]"] * 2) in latex
+    body = latex.split(r"\midrule")[1].split(r"\bottomrule")[0].strip().splitlines()
+    assert [line.split(" & ")[0] for line in body] == ["100", "200"]
+
+
+def test_label_savings_table_rows_follow_the_pool_size_and_fail_without_a_budget():
+    savings = statistics.label_savings(ratio_curve_rows(1.0), {"dr": 1000, "glaucoma": 500})
+
+    latex = tables.label_savings_table_latex(savings)
+
+    # 50 labels are 10% of the glaucoma pool only, and 100 labels are a share of both pools.
+    zero = "0 [0, 0] & 0.0 [0.0, 0.0]"
+    assert f"\n50 & -- & -- & {zero}" in latex
+    assert f"\n100 & {zero} & {zero}" in latex
+    with pytest.raises(ValueError, match="label savings table"):
+        tables.label_savings_table_latex(savings, shares=(0.4,))
+
+
+def test_label_savings_figure_draws_the_simultaneous_band_per_disease_and_unit():
+    curves = ratio_curve_rows(0.5, lo=0.4, hi=0.6, sim_lo=0.25, sim_hi=2.0)
+    savings = statistics.label_savings(curves, {"dr": 1000, "glaucoma": 1000})
+    methods = ("PredictionPoweredActiveTesting",)
+
+    figure = figures.label_savings_plot(savings, methods)
+
+    assert len(figure.axes) == 4
+    for ax, column in zip(figure.axes[::2], ("labels_saved", "share_saved")):
+        band = ax.collections[0].get_paths()[0].vertices[:, 1]
+        assert band.min() == pytest.approx(savings[f"{column}_sim_lo"].min())
+        assert band.max() == pytest.approx(savings[f"{column}_sim_hi"].max())
+        assert ax.get_ylim()[0] < band.min() and band.max() < ax.get_ylim()[1]
+        assert ax.get_xlim() == (0, 500)
+    assert figure.axes[2].get_xlabel() == "Labels acquired (pool of 1,000)"
+
+
+def test_report_writes_the_label_savings_of_every_method_from_the_recorded_pool_size(suite_dir):
+    run_report(suite_dir)
+
+    savings = pd.read_csv(suite_dir / "analysis" / "label_savings_table.csv")
+    with pytest.warns(LegacySuiteWarning):
+        assert pool_sizes(load_suite(suite_dir)) == {"dr": 250, "glaucoma": 250}
+    assert set(savings["pool_size"]) == {250}
+    assert set(savings["n_labels"]) == {50, 100}
+    # Every method but uniform, in both diseases and tiers, at both budgets.
+    assert len(savings) == 2 * 2 * 5 * 2
+    latex = (suite_dir / "analysis" / "label_savings_table.tex").read_text()
+    # Of the table's shares, the suite has a budget only at 20% of the pool.
+    assert "\n50 & " in latex and "\n100 & " not in latex
+
+
 def errors_from_absolute_errors(absolute_errors_by_tier, repetitions=4):
     """Squared errors of one disease where every repetition has the given absolute errors.
 
@@ -2115,6 +2250,11 @@ def test_report_on_a_multi_seed_set_combines_the_seeds_and_lists_each_one(tmp_pa
     assert quality["kossen_predicted_variance_ratio"].notna().all()
     for name in (
         "ratio_intervals.pdf",
+        "label_savings_table.tex",
+        "label_savings_table.csv",
+        "label_savings_expensive.pdf",
+        "label_savings_cheap.pdf",
+        "label_savings_ase.pdf",
         "subgroup_ratio_summary_kossen.csv",
         "allocation_table.tex",
     ):
@@ -2544,4 +2684,3 @@ def test_report_without_replay_files_skips_the_replay_metrics_and_says_how_to_ad
     output = capsys.readouterr().out
     assert "replay metrics are skipped" in output
     assert "just replay-acquisitions" in output
-

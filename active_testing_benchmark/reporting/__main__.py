@@ -28,6 +28,7 @@ from active_testing_benchmark.reporting.suite import (
     estimation_errors,
     label_allocation_curves,
     load_suite,
+    pool_sizes,
     stratified_subgroup_curves,
     subgroup_curves,
     surrogate_diagnostics,
@@ -103,6 +104,7 @@ def write_outputs(
     )
     curves = statistics.ratio_curves(errors, n_boot, seed)
     written += figures.write_ratio_figures(suite.analysis_dir, summary, curves)
+    written += write_label_savings(suite.analysis_dir, curves, pool_sizes(suite))
     written += write_ase_and_rank_tests(suite.analysis_dir, errors, n_boot, seed)
     written += write_uniform_exact_check(suite.analysis_dir, errors, [suite])
     band_summary = statistics.band_ratio_summary(errors, n_boot=n_boot, seed=seed)
@@ -203,6 +205,8 @@ def write_seed_set_outputs(
     )
     curves = statistics.ratio_curves(errors, n_boot, seed)
     written += figures.write_ratio_figures(analysis_dir, summary, curves)
+    # The suites share their pool sizes, so the first suite gives those of the set.
+    written += write_label_savings(analysis_dir, curves, pool_sizes(seeds.suites[0]))
     written += write_ase_and_rank_tests(analysis_dir, errors, n_boot, seed)
     written += write_uniform_exact_check(analysis_dir, errors, list(seeds.suites), seeds)
     band_summary = statistics.band_ratio_summary(errors, n_boot=n_boot, seed=seed)
@@ -248,6 +252,23 @@ def write_seed_set_outputs(
         copied = outputs.copy_to_report_dir(written, report_dir)
         print(f"Copied {len(copied)} outputs to {report_dir}")
     return written
+
+
+def write_label_savings(
+    analysis_dir: Path, curves: pd.DataFrame, pool_size_of: dict[str, int]
+) -> list[Path]:
+    """Write `label_savings_table` and the label savings figures.
+
+    `curves` is `statistics.ratio_curves` and `pool_size_of` is `suite.pool_sizes`. The LaTeX
+    table shows PPAT with the deep ensemble at a few budgets, with pointwise intervals. The
+    CSV holds every method, surrogate tier and budget, with the pointwise intervals of the
+    table and the simultaneous bands of the figures (`figures.write_label_savings_figures`).
+    """
+    savings = statistics.label_savings(curves, pool_size_of)
+    written = tables.write_table(
+        analysis_dir, "label_savings_table", tables.label_savings_table_latex(savings), savings
+    )
+    return written + figures.write_label_savings_figures(analysis_dir, savings)
 
 
 def write_uniform_exact_check(

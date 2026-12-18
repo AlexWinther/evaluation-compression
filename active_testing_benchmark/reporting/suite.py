@@ -377,6 +377,15 @@ def estimation_errors(suite: ExperimentSuite) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def pool_sizes(suite: ExperimentSuite) -> dict[str, int]:
+    """The evaluation pool size of each disease, as its benchmark runs record it.
+
+    Every run of a disease has the same pool size (`DESIGN_KEYS`), and so has every suite of a
+    multi-seed set (`seed_set.SET_DESIGN_KEYS`).
+    """
+    return {run.setting.disease: int(run.configuration["pool_size"]) for run in suite.tier_runs()}
+
+
 def surrogate_quality_errors(suite: ExperimentSuite) -> pd.DataFrame:
     """Squared overall estimation errors of every surrogate-tier and oracle benchmark run.
 
