@@ -2664,6 +2664,121 @@ def test_replay_metrics_are_reported_as_mean_and_range_over_the_model_seeds(tmp_
     assert expected["n_seeds"] == 2
 
 
+def synthetic_ensemble_replay(true_class_probability_on_top):
+    """The pools of `synthetic_replay` with per-image losses and a known deep ensemble.
+
+    Images 1 to 3 of each pool become positives, so that the costliest image (image 0, a
+    positive the model under test calls negative with loss 10) has other images of its label.
+    The model under test gives each image's true class `exp(-loss)`. The ensemble gives the
+    true class `true_class_probability_on_top[repetition - 1]` on image 0, 0.6 on the other
+    positives and 0.9 on the negatives. The pools' expected losses follow from both models, as
+    Kossen's score computes them. Returns the pools and the per-image loss table.
+    """
+    _, pools = synthetic_replay()
+    pools.loc[pools["pool_position"].between(1, 3), "label"] = 1
+    true_class_losses = pools["loss"].to_numpy()
+    other_class_losses = -np.log1p(-np.exp(-true_class_losses))
+    labels = pools["label"].to_numpy()
+    ensemble_true = np.where(labels == 1, 0.6, 0.9)
+    ensemble_true[pools["pool_position"].to_numpy() == 0] = true_class_probability_on_top
+    pools["surrogate_expected_loss"] = (
+        ensemble_true * true_class_losses + (1 - ensemble_true) * other_class_losses
+    )
+    model_true = np.exp(-true_class_losses)
+    probability_1 = np.where(labels == 1, model_true, 1 - model_true)
+    per_image = pd.DataFrame(
+        {
+            "sample_id": pools["sample_id"],
+            "image_path": "unused",
+            "label": labels,
+            "predicted": (probability_1 > 0.5).astype(int),
+            "probability_0": 1 - probability_1,
+            "probability_1": probability_1,
+            "loss": true_class_losses,
+        }
+    )
+    return pools, per_image
+
+
+def test_ensemble_probabilities_are_recovered_from_the_expected_loss():
+    pools, per_image = synthetic_ensemble_replay([0.05, 0.5])
+
+    probability_1 = replay_mechanism.ensemble_probabilities(pools, per_image)
+
+    labels = pools["label"].to_numpy()
+    expected_true = np.where(labels == 1, 0.6, 0.9)
+    expected_true[pools["pool_position"].to_numpy() == 0] = [0.05, 0.5]
+    np.testing.assert_allclose(
+        np.where(labels == 1, probability_1, 1 - probability_1), expected_true
+    )
+    # Per-image losses of another image order, or expected losses that no ensemble gives.
+    with pytest.raises(ValueError, match="disagree on an image"):
+        replay_mechanism.ensemble_probabilities(pools, per_image.iloc[::-1])
+    pools.loc[0, "surrogate_expected_loss"] = 20.0
+    with pytest.raises(ValueError, match="outside"):
+        replay_mechanism.ensemble_probabilities(pools, per_image)
+
+
+def test_ensemble_agreement_splits_the_costliest_mistakes_into_bands():
+    acquisitions, _ = synthetic_replay()
+    # Wrong-class probabilities of 0.95 and 0.5, then of 0.1 and exactly 0.8.
+    pools, per_image = synthetic_ensemble_replay([0.05, 0.5])
+    flags = replay_mechanism.costliest_flags(pools)
+
+    agreement = replay_mechanism.ensemble_agreement(pools, per_image, flags).mean()
+
+    assert agreement["top_misclassified_share"] == 1.0
+    assert agreement["top_ensemble_shared_mistake_share"] == pytest.approx(0.5)
+    assert agreement["top_ensemble_unsure_share"] == pytest.approx(0.5)
+    assert agreement["top_ensemble_flagged_mistake_share"] == 0
+    # A probability of exactly 0.5 is not the same prediction.
+    assert agreement["top_ensemble_same_prediction_share"] == pytest.approx(0.5)
+    assert agreement["top_ensemble_true_class_probability"] == pytest.approx(0.275)
+    # Only the other positives count as the reference, not the negatives at 0.9.
+    assert agreement["same_label_ensemble_true_class_probability"] == pytest.approx(0.6)
+
+    pools, per_image = synthetic_ensemble_replay([0.9, 0.2])
+    metrics = replay_mechanism.mechanism_metrics(acquisitions, pools, per_image)
+    values = metrics[metrics["method"] == "KossenActiveTesting"].set_index("metric")["value"]
+    # The band edges belong to the confident bands.
+    assert values["top_ensemble_shared_mistake_share"] == pytest.approx(0.5)
+    assert values["top_ensemble_flagged_mistake_share"] == pytest.approx(0.5)
+    assert values["top_ensemble_unsure_share"] == 0
+    assert values["top_ensemble_same_prediction_share"] == pytest.approx(0.5)
+    # Without per-image losses the agreement metrics are missing, and the others stay.
+    without = replay_mechanism.mechanism_metrics(acquisitions, pools).set_index("metric")
+    assert without.loc[list(replay_mechanism.AGREEMENT_METRICS), "value"].isna().all()
+    assert without["value"].drop(list(replay_mechanism.AGREEMENT_METRICS)).notna().all()
+
+
+def test_replay_metrics_include_the_ensemble_agreement_of_seeds_with_per_image_losses(tmp_path):
+    suite_dirs = {}
+    for seed, true_class_probability_on_top in ((11, [0.05, 0.05]), (22, [0.5, 0.5])):
+        directory = tmp_path / seed_directory_name(seed)
+        directory.mkdir()
+        acquisitions, _ = synthetic_replay()
+        pools, per_image = synthetic_ensemble_replay(true_class_probability_on_top)
+        acquisitions.to_csv(
+            replay_mechanism.replay_acquisitions_path(directory, "dr"), index=False
+        )
+        pools.to_csv(replay_mechanism.replay_pools_path(directory, "dr"), index=False)
+        per_image.to_csv(loss_distribution.per_image_losses_path(directory, "dr"), index=False)
+        suite_dirs[seed] = directory
+    suite_dirs[33] = tmp_path / seed_directory_name(33)
+    suite_dirs[33].mkdir()
+    write_synthetic_replay(suite_dirs[33], "dr")
+    (tmp_path / "analysis").mkdir()
+
+    written = replay_mechanism.write_replay_mechanism(tmp_path / "analysis", suite_dirs, ["dr"])
+
+    summary = pd.read_csv(written[0]).set_index(["method", "metric"])
+    shared = summary.loc[("KossenActiveTesting", "top_ensemble_shared_mistake_share")]
+    # Seed 33 has no per-image losses, so the mean covers seeds 11 (all shared) and 22 (none).
+    assert shared["n_seeds"] == 2
+    assert (shared["mean"], shared["seed_min"], shared["seed_max"]) == pytest.approx((0.5, 0, 1))
+    assert summary.loc[("KossenActiveTesting", "top_true_loss"), "n_seeds"] == 3
+
+
 def test_report_writes_the_replay_metrics_of_each_disease_with_replay_files(suite_dir, capsys):
     write_synthetic_replay(suite_dir, "dr")
 
@@ -2671,7 +2786,10 @@ def test_report_writes_the_replay_metrics_of_each_disease_with_replay_files(suit
 
     summary = pd.read_csv(suite_dir / "analysis" / replay_mechanism.MECHANISM_FILENAME)
     assert set(summary["disease"]) == {"dr"}
-    assert set(summary["n_seeds"]) == {1}
+    # The suite has no per-image losses, so the ensemble agreement covers no seed.
+    agreement = summary["metric"].isin(replay_mechanism.AGREEMENT_METRICS)
+    assert set(summary.loc[~agreement, "n_seeds"]) == {1}
+    assert set(summary.loc[agreement, "n_seeds"]) == {0}
     assert "No replay of glaucoma" in capsys.readouterr().out
 
 

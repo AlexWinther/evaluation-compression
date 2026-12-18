@@ -26,8 +26,10 @@ the acquisitions file stores its ingredients, the order and the selection probab
 
 From these files, `mechanism_metrics` describes, for one model seed, how the methods treat
 the costliest `TOP_FRACTION` of each pool, and `mechanism_summary` reports each metric as the
-mean over the model seeds with the range across them. This module only reads files and never
-runs a model.
+mean over the model seeds with the range across them. With the per-image losses of the suite
+(`loss_distribution.per_image_losses_path`) it also measures whether the deep ensemble shares
+the confident mistakes of the model under test on those images (`ensemble_agreement`). This
+module only reads files and never runs a model.
 """
 
 from pathlib import Path
@@ -36,7 +38,12 @@ import numpy as np
 import pandas as pd
 
 from active_testing_benchmark.loss_concentration import costliest_order, top_fraction_count
-from active_testing_benchmark.reporting.loss_distribution import TOP_FRACTION
+from active_testing_benchmark.reporting.loss_distribution import (
+    TOP_FRACTION,
+    per_image_losses_path,
+    probability_matrix,
+    read_per_image_losses,
+)
 from active_testing_benchmark.reporting.statistics import MODEL_SEED
 
 # The replayed methods, by the short name of their `first_proposal_<name>` column and the
@@ -47,6 +54,24 @@ REPLAY_METHODS = {"kossen": "KossenActiveTesting", "ppat": "PredictionPoweredAct
 LABELED_SHARE = 0.10
 # The analysis output of `write_replay_mechanism`.
 MECHANISM_FILENAME = "replay_mechanism.csv"
+# The bands of the deep ensemble's probability of the wrong class, predicted by the model under
+# test, on its costliest mistakes. They were fixed before the measurement was first run. At or
+# above `SHARED_MISTAKE_PROBABILITY` the ensemble makes the same mistake and is sure of it, at or
+# below `FLAGGED_MISTAKE_PROBABILITY` it is sure of the true class, and in between it does not
+# commit. 0.8 is a round value below the model's own median wrong-class confidence on these
+# images (0.91 on DR, `loss_concentration.csv`).
+SHARED_MISTAKE_PROBABILITY = 0.8
+FLAGGED_MISTAKE_PROBABILITY = 0.2
+# The metrics of `ensemble_agreement`, in the order of the output.
+AGREEMENT_METRICS = (
+    "top_misclassified_share",
+    "top_ensemble_shared_mistake_share",
+    "top_ensemble_unsure_share",
+    "top_ensemble_flagged_mistake_share",
+    "top_ensemble_same_prediction_share",
+    "top_ensemble_true_class_probability",
+    "same_label_ensemble_true_class_probability",
+)
 # The metrics of `mechanism_metrics`, in the order of the output.
 METRICS = (
     "top_proposal_over_uniform",
@@ -56,7 +81,13 @@ METRICS = (
     "top_labeled_at_share",
     "uniform_top_labeled_at_share",
     "max_lure_weight_at_share",
+    *AGREEMENT_METRICS,
 )
+# Images where the two class losses of the model under test differ by less than this are left
+# out of `ensemble_probabilities`, since the recovery divides by that difference.
+MIN_LOSS_GAP = 1e-6
+# How far outside [0, 1] a recovered probability may lie from rounding before it is an error.
+PROBABILITY_TOLERANCE = 1e-4
 
 
 def replay_acquisitions_path(suite_dir: Path, disease: str) -> Path:
@@ -126,9 +157,124 @@ def costliest_flags(pools: pd.DataFrame, top_fraction: float = TOP_FRACTION) -> 
     return flags
 
 
+def ensemble_probabilities(pools: pd.DataFrame, per_image: pd.DataFrame) -> np.ndarray:
+    """The deep ensemble's mean probability of class 1 for each row of `pools`.
+
+    The replay stores the ensemble's expected loss, not its probabilities, but with two
+    classes one follows from the other. The expected loss is
+    `E = pi_0 * l_0 + pi_1 * l_1` (Kossen et al., 2021, Eq. 12), with `pi` the ensemble's mean
+    probability and `l_c = -log f_c` the cross-entropy of the model under test `f` if the
+    label were `c`. Since `pi_0 = 1 - pi_1`,
+
+        pi_1 = (E - l_0) / (l_1 - l_0).
+
+    The mean probability is what both Kossen and PPAT score with (`MeanProbabilityEnsemble`,
+    and the member mean in PPAT's `_scores`). `f` comes from `per_image`, the per-image loss
+    table of the same model seed, whose rows the pools' `source_position` indexes. An image
+    where `l_1` and `l_0` (nearly) coincide is NaN. Fails for more than two classes, when the
+    pools and the table disagree on an image, or when a probability lies outside [0, 1] by
+    more than rounding.
+    """
+    model_probabilities = probability_matrix(per_image)
+    if model_probabilities.shape[1] != 2:
+        raise ValueError("The ensemble probabilities can only be recovered for two classes")
+    rows = pools["source_position"].to_numpy()
+    if (per_image["sample_id"].to_numpy()[rows] != pools["sample_id"].to_numpy()).any() or (
+        per_image["label"].to_numpy()[rows] != pools["label"].to_numpy()
+    ).any():
+        raise ValueError("The pools and the per-image losses disagree on an image")
+    class_losses = -np.log(model_probabilities[rows])
+    gap = class_losses[:, 1] - class_losses[:, 0]
+    usable = np.abs(gap) >= MIN_LOSS_GAP
+    expected = pools["surrogate_expected_loss"].to_numpy()
+    probability_1 = np.full(len(pools), np.nan)
+    probability_1[usable] = (expected[usable] - class_losses[usable, 0]) / gap[usable]
+    outside = (probability_1 < -PROBABILITY_TOLERANCE) | (
+        probability_1 > 1 + PROBABILITY_TOLERANCE
+    )
+    if outside.any():
+        raise ValueError(
+            f"{outside.sum()} recovered ensemble probabilities lie outside [0, 1], so the "
+            "expected losses do not come from the per-image probabilities of this model seed"
+        )
+    return np.clip(probability_1, 0.0, 1.0)
+
+
+def ensemble_agreement(
+    pools: pd.DataFrame, per_image: pd.DataFrame, flags: np.ndarray
+) -> pd.DataFrame:
+    """Whether the deep ensemble shares the mistakes of the model under test on the costliest
+    images of each pool.
+
+    `flags` marks the costliest images (`costliest_flags`). On those the model under test
+    misclassifies, `pi_w` is the ensemble's probability of the model's wrong prediction.
+    Returns one row per repetition with `AGREEMENT_METRICS`:
+
+    - `top_misclassified_share`: the share of the costliest images that are mistakes.
+    - Three bands of `pi_w` over those mistakes, as shares that sum to one:
+      `top_ensemble_shared_mistake_share` (`pi_w >= SHARED_MISTAKE_PROBABILITY`),
+      `top_ensemble_unsure_share` (in between) and `top_ensemble_flagged_mistake_share`
+      (`pi_w <= FLAGGED_MISTAKE_PROBABILITY`).
+    - `top_ensemble_same_prediction_share`: the share with `pi_w > 0.5`, where the ensemble
+      predicts the same wrong class. It does not depend on the bands' thresholds.
+    - `top_ensemble_true_class_probability`: the ensemble's mean probability of the true
+      class on all costliest images, and `same_label_ensemble_true_class_probability` the
+      same on the other images of the pool with the same true label, weighted by the labels
+      of the costliest images. The weighting matches the classes, since the costliest images
+      of DR are almost all positives, and the ensemble gives the rare positive class a low
+      probability on average.
+
+    This shows whether the ensemble shares the confidence of the model under test, not why.
+    """
+    probability_1 = ensemble_probabilities(pools, per_image)
+    labels = pools["label"].to_numpy()
+    true_class_probability = np.where(labels == 1, probability_1, 1 - probability_1)
+    predicted = per_image["predicted"].to_numpy()[pools["source_position"].to_numpy()]
+    records = []
+    for repetition, rows in pools.groupby("repetition").indices.items():
+        top = flags[rows]
+        pool_labels = labels[rows]
+        pool_probability = true_class_probability[rows]
+        mistakes = top & (predicted[rows] != pool_labels)
+        # The wrong prediction of a two-class model is the class that is not the label.
+        wrong_probability = 1 - pool_probability[mistakes]
+        wrong_probability = wrong_probability[~np.isnan(wrong_probability)]
+        # The class-matched reference: each costliest image is compared with the mean over the
+        # other images of its label, so a label counts as often as it occurs among the
+        # costliest images.
+        same_label_means = {
+            label: np.nanmean(pool_probability[~top & (pool_labels == label)])
+            if (~top & (pool_labels == label)).any()
+            else np.nan
+            for label in np.unique(pool_labels[top])
+        }
+        same_label_reference = [same_label_means[label] for label in pool_labels[top]]
+        records.append(
+            {
+                "repetition": repetition,
+                "top_misclassified_share": mistakes.sum() / top.sum(),
+                "top_ensemble_shared_mistake_share": np.mean(
+                    wrong_probability >= SHARED_MISTAKE_PROBABILITY
+                ),
+                "top_ensemble_unsure_share": np.mean(
+                    (wrong_probability > FLAGGED_MISTAKE_PROBABILITY)
+                    & (wrong_probability < SHARED_MISTAKE_PROBABILITY)
+                ),
+                "top_ensemble_flagged_mistake_share": np.mean(
+                    wrong_probability <= FLAGGED_MISTAKE_PROBABILITY
+                ),
+                "top_ensemble_same_prediction_share": np.mean(wrong_probability > 0.5),
+                "top_ensemble_true_class_probability": np.nanmean(pool_probability[top]),
+                "same_label_ensemble_true_class_probability": np.nanmean(same_label_reference),
+            }
+        )
+    return pd.DataFrame(records).set_index("repetition")
+
+
 def mechanism_metrics(
     acquisitions: pd.DataFrame,
     pools: pd.DataFrame,
+    per_image: pd.DataFrame | None = None,
     top_fraction: float = TOP_FRACTION,
     labeled_share: float = LABELED_SHARE,
 ) -> pd.DataFrame:
@@ -152,6 +298,10 @@ def mechanism_metrics(
       sampling.
     - `max_lure_weight_at_share`: the largest LURE weight among the `n` labels of the
       estimate at `n` labels (`lure_weights`).
+    - `AGREEMENT_METRICS`: whether the deep ensemble shares the mistakes of the model under
+      test on the costliest images (`ensemble_agreement`), means over the pools. They need
+      `per_image`, the per-image loss table of this model seed, and are missing without it.
+      Like the surrogate metrics, they do not depend on the method.
 
     The first four are means over the pools (repetitions) and `top_labeled_at_share` is a
     mean over every replayed trajectory. `max_lure_weight_at_share` is the median over the
@@ -181,6 +331,10 @@ def mechanism_metrics(
             record[short_name] = proposal[top].sum() / uniform_share
         per_pool.append(record)
     per_pool = pd.DataFrame(per_pool).set_index("repetition")
+    if per_image is None:
+        agreement = pd.Series(np.nan, index=list(AGREEMENT_METRICS))
+    else:
+        agreement = ensemble_agreement(pools, per_image, flags).mean()
 
     acquired = acquisitions.merge(
         pools.assign(is_top=flags)[["repetition", "pool_position", "is_top"]],
@@ -217,6 +371,7 @@ def mechanism_metrics(
             "top_labeled_at_share": np.mean(labeled) if labeled else np.nan,
             "uniform_top_labeled_at_share": np.mean(per_pool["n_top"] * n_labels / pool_size),
             "max_lure_weight_at_share": np.median(largest_weights) if largest_weights else np.nan,
+            **agreement.to_dict(),
         }
         rows += [{"method": method, "metric": name, "value": values[name]} for name in METRICS]
     return pd.DataFrame(rows, columns=["method", "metric", "value"])
@@ -250,7 +405,8 @@ def write_replay_mechanism(
     `suite_dirs` maps each model seed to its suite directory (one entry for a single suite).
     A disease is left out, with a note, unless every seed has both of its replay files, so
     the mean and range always cover the same models. Without any disease nothing is
-    written.
+    written. The agreement metrics (`ensemble_agreement`) are missing for a seed without the
+    per-image losses of the disease.
     """
     frames = []
     for disease in diseases:
@@ -264,9 +420,11 @@ def write_replay_mechanism(
             )
             continue
         for seed, directory in suite_dirs.items():
+            per_image_path = per_image_losses_path(directory, disease)
             metrics = mechanism_metrics(
                 read_replay_acquisitions(replay_acquisitions_path(directory, disease)),
                 read_replay_pools(replay_pools_path(directory, disease)),
+                read_per_image_losses(per_image_path) if per_image_path.exists() else None,
             )
             frames.append(metrics.assign(disease=disease, **{MODEL_SEED: seed}))
     if not frames:
