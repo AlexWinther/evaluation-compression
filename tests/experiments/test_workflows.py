@@ -1096,6 +1096,89 @@ def test_replay_design_comes_from_the_run_configuration():
     assert method_seed(10, 4, 1) != method_seed(10, 4, 0)
 
 
+def ppat_ablation_curves(tmp_path, lambda_value):
+    """Run the small benchmark of `saved_run_and_replay`, then PPAT with `lambda_value`.
+
+    Returns the saved PPAT curves of the run and the curves of PPAT on its pools.
+    """
+    from active_testing_benchmark.active_testing.runner import prepare_evaluation_pool
+    from active_testing_benchmark.experiments.ppat_ablation import ppat_curves, saved_ppat_curves
+    from active_testing_benchmark.experiments.replay_acquisitions import ReplayDesign
+
+    design = ReplayDesign(
+        seed=5,
+        repetitions=3,
+        pool_size=20,
+        budget=8,
+        batch_size=2,
+        protected_columns=("gender", "race"),
+    )
+    model, auxiliary = nn.Identity(), replay_auxiliary()
+    benchmark.run_benchmark(
+        model=model,
+        dataset=ReplaySource(),
+        auxiliary=auxiliary,
+        num_classes=2,
+        device="cpu",
+        seed=design.seed,
+        repetitions=design.repetitions,
+        budget=design.budget,
+        protected_columns=design.protected_columns,
+        pool_size=design.pool_size,
+        acquisition_batch_size=design.batch_size,
+    ).to_csv(tmp_path / "run.csv", index=False)
+    source = prepare_evaluation_pool(ReplaySource(), "cpu", list(design.protected_columns))
+    curves = ppat_curves(
+        source, model, auxiliary, design, "cpu", num_classes=2, lambda_value=lambda_value
+    )
+    return saved_ppat_curves(tmp_path / "run.csv"), curves
+
+
+def test_ppat_ablation_at_the_run_lambda_reproduces_the_saved_ppat_curves(tmp_path):
+    from active_testing_benchmark.benchmark import PPAT_LAMBDA
+    from active_testing_benchmark.experiments.ppat_ablation import (
+        check_against_saved_ppat,
+        curve_columns,
+    )
+
+    saved, curves = ppat_ablation_curves(tmp_path, PPAT_LAMBDA)
+
+    columns = curve_columns(curves, with_risks=True)
+    assert "risk" in columns and "reference_risk" in columns
+    assert any(column.startswith("risk ") for column in columns)
+    assert any(column.startswith("n_labels_") for column in columns)
+    # Three repetitions of four steps, every column equal to the run.
+    assert check_against_saved_ppat(curves, saved, columns) == 3 * 4 * len(columns)
+    assert list(curves["seed"].unique()) == [5, 6, 7]
+    assert set(curves["pool_size"]) == {20}
+    # A check of fewer repetitions compares only those of the run.
+    first = curves[curves["repetition"] == 1]
+    assert check_against_saved_ppat(first, saved, columns) == 4 * len(columns)
+
+
+def test_ppat_ablation_without_the_correction_keeps_the_pools_and_changes_the_risks(tmp_path):
+    from active_testing_benchmark.experiments.ppat_ablation import (
+        check_against_saved_ppat,
+        curve_columns,
+    )
+    from active_testing_benchmark.experiments.replay_acquisitions import ReplayMismatchError
+
+    saved, curves = ppat_ablation_curves(tmp_path, 0.0)
+
+    assert set(curves["lambda_value"]) == {0.0}
+    # The pools are the run's, so the reference risks agree. The risks do not.
+    references = curve_columns(curves, with_risks=False)
+    assert check_against_saved_ppat(curves, saved, references) == 3 * 4 * len(references)
+    with pytest.raises(ReplayMismatchError, match="differ from the saved run"):
+        check_against_saved_ppat(curves, saved, curve_columns(curves, with_risks=True))
+    other_pool = saved.copy()
+    other_pool.loc[other_pool.index[0], "reference_risk"] += 0.1
+    with pytest.raises(ReplayMismatchError, match="reference_risk"):
+        check_against_saved_ppat(curves, other_pool, references)
+    with pytest.raises(ReplayMismatchError, match="other curve points"):
+        check_against_saved_ppat(curves, saved.iloc[1:], references)
+
+
 def test_replay_never_trains_a_missing_ensemble_member(tmp_path, monkeypatch):
     from active_testing_benchmark.experiments import replay_acquisitions
 

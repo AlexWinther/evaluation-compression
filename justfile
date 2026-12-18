@@ -401,6 +401,10 @@ per-image-losses suite_dir *args: requirements
 replay-acquisitions suite_dir *args: requirements
     uv run python -m active_testing_benchmark.experiments.replay_acquisitions "$@"
 
+# Run PPAT without its proxy correction on the pools of a suite or multi-seed set and save it next to its runs
+ppat-ablation suite_dir *args: requirements
+    uv run python -m active_testing_benchmark.experiments.ppat_ablation "$@"
+
 # Write the tables and figures of an experiment suite under its analysis directory
 report-results *args: requirements
     #!/usr/bin/env bash
