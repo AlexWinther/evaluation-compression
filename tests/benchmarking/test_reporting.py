@@ -21,6 +21,7 @@ from active_testing_benchmark.reporting import (
     inspection_panel,
     loss_distribution,
     pool_counts,
+    ppat_ablation,
     rank_tests,
     replay_mechanism,
     seed_set,
@@ -2777,6 +2778,146 @@ def test_replay_metrics_include_the_ensemble_agreement_of_seeds_with_per_image_l
     assert shared["n_seeds"] == 2
     assert (shared["mean"], shared["seed_min"], shared["seed_max"]) == pytest.approx((0.5, 0, 1))
     assert summary.loc[("KossenActiveTesting", "top_true_loss"), "n_seeds"] == 3
+
+
+ABLATION_BUDGETS = (0.1, 0.2, 0.3)
+ABLATION_POOL_SIZE = 10
+
+
+def ablation_squared_errors(squared_errors_of, seeds=(11, 22), repetitions=6):
+    """Squared errors of the expensive tier for both diseases, in `estimation_errors` format.
+
+    `squared_errors_of(method, disease, seed, repetition, budget)` gives each value. The
+    budgets are `ABLATION_BUDGETS`, one in each budget band of the report.
+    """
+    rows = [
+        {
+            "disease": disease,
+            "surrogate_tier": "expensive",
+            "repetition": repetition,
+            "budget": budget,
+            "method": method,
+            "squared_error": squared_errors_of(method, disease, seed, repetition, budget),
+            statistics.MODEL_SEED: seed,
+        }
+        for disease in ("dr", "glaucoma")
+        for seed in seeds
+        for repetition in range(1, repetitions + 1)
+        for budget in ABLATION_BUDGETS
+        for method in (
+            "UniformSampleMean",
+            "KossenActiveTesting",
+            "PredictionPoweredActiveTesting",
+            ppat_ablation.ABLATION_METHOD,
+        )
+    ]
+    return pd.DataFrame(rows)
+
+
+def write_ablation_files(errors, suite_dirs):
+    """Write the ablation rows of `errors` as the ablation files of each model seed."""
+    ablation = errors[errors["method"] == ppat_ablation.ABLATION_METHOD]
+    for (disease, seed), rows in ablation.groupby(["disease", statistics.MODEL_SEED]):
+        curves = pd.DataFrame(
+            {
+                "repetition": rows["repetition"],
+                "pool_size": ABLATION_POOL_SIZE,
+                "n_labels": (rows["budget"] * ABLATION_POOL_SIZE).round().astype(int),
+                "risk": 0.5 + np.sqrt(rows["squared_error"]),
+                "reference_risk": 0.5,
+            }
+        )
+        curves.to_csv(ppat_ablation.ppat_ablation_path(suite_dirs[seed], disease), index=False)
+
+
+def test_ppat_ablation_pairs_every_comparison_and_counts_the_seeds_below_one():
+    # Every repetition has the same errors, so each ratio is exact and its interval a point.
+    mse = {
+        "UniformSampleMean": 1.0,
+        "KossenActiveTesting": 0.9,
+        "PredictionPoweredActiveTesting": 0.72,
+        ppat_ablation.ABLATION_METHOD: 0.8,
+    }
+    errors = ablation_squared_errors(lambda method, *_: mse[method])
+
+    summary, per_seed = ppat_ablation.ablation_summary(errors, n_boot=50)
+
+    cells = summary.set_index(["disease", "comparison", "band"])
+    assert set(summary["band"]) == {"all", *statistics.BUDGET_BANDS}
+    expected = {
+        "Kossen / uniform": 0.9,
+        "PPAT, lambda = 0 / uniform": 0.8,
+        "Full PPAT / uniform": 0.72,
+        "lambda = 0 / Kossen": 0.8 / 0.9,
+        "Full PPAT / lambda = 0": 0.9,
+        "Full PPAT / Kossen": 0.8,
+    }
+    for comparison, ratio in expected.items():
+        cell = cells.loc[("glaucoma", comparison, "26-50%")]
+        assert (cell["ratio"], cell["lo"], cell["hi"]) == pytest.approx((ratio,) * 3)
+        assert cell["seeds_below_one"] == 2
+    assert len(per_seed) == 2 * len(ppat_ablation.COMPARISONS) * 2
+    assert per_seed["ratio"].to_numpy() == pytest.approx(
+        [expected[comparison] for comparison in per_seed["comparison"]]
+    )
+    # A repetition without the ablation would change the draws, so it stops the summary.
+    incomplete = errors.drop(errors.index[errors["method"] == ppat_ablation.ABLATION_METHOD][:1])
+    with pytest.raises(ValueError, match="covers 11 of 12 repetitions"):
+        ppat_ablation.ablation_summary(incomplete, n_boot=50)
+
+
+def test_ppat_ablation_table_has_a_block_per_disease_with_the_paired_comparisons_last():
+    mse = {"UniformSampleMean": 1.0, "KossenActiveTesting": 0.9}
+    errors = ablation_squared_errors(lambda method, *_: mse.get(method, 0.85))
+    summary, _ = ppat_ablation.ablation_summary(errors, n_boot=50)
+
+    latex = ppat_ablation.ablation_table_latex(summary)
+
+    lines = latex.splitlines()
+    assert lines[2] == r"Comparison & Seeds & All budgets & 1--10\% & 11--25\% & 26--50\% \\"
+    assert r"\multicolumn{6}{l}{\emph{DR}} \\" in lines
+    assert r"\multicolumn{6}{l}{\emph{Glaucoma}} \\" in lines
+    kossen = lines.index(r"Kossen vs. uniform & 2 & " + " & ".join(["0.90 [0.90, 0.90]"] * 4) + r" \\")
+    assert lines[kossen + 3] == r"\addlinespace"
+    assert lines[kossen + 4].startswith(r"$\lambda = 0$ vs. Kossen & 2 & 0.94 [0.94, 0.94]")
+
+
+def test_ppat_ablation_reproduces_the_report_and_writes_its_outputs(tmp_path, capsys):
+    rng = np.random.default_rng(3)
+    errors = ablation_squared_errors(lambda *_: rng.exponential())
+    suite_dirs = {seed: tmp_path / seed_directory_name(seed) for seed in (11, 22)}
+    for directory in suite_dirs.values():
+        directory.mkdir()
+    write_ablation_files(errors, suite_dirs)
+    reported = errors[errors["method"] != ppat_ablation.ABLATION_METHOD]
+    ratio_summary = statistics.geo_mean_ratio_summary(reported, n_boot=200)
+    band_summary = statistics.band_ratio_summary(reported, n_boot=200)
+    arguments = (reported, suite_dirs, ["dr", "glaucoma"], ratio_summary, band_summary, 200)
+
+    written = ppat_ablation.write_ppat_ablation(tmp_path, *arguments)
+
+    assert {path.name for path in written} == {
+        "ppat_ablation_table.tex",
+        "ppat_ablation_table.csv",
+        "ppat_ablation_per_seed.csv",
+        "ppat_ablation_intervals.pdf",
+        "ppat_ablation_intervals.png",
+    }
+    summary = pd.read_csv(tmp_path / "ppat_ablation_table.csv")
+    kossen = summary[(summary["comparison"] == "Kossen / uniform") & (summary["band"] == "all")]
+    report = ratio_summary[ratio_summary["method"] == "KossenActiveTesting"]
+    assert kossen["ratio"].to_numpy() == pytest.approx(report["geo_mean_ratio"].to_numpy())
+    # Other draws than the report's would not reproduce its ratios, so nothing is written.
+    with pytest.raises(ValueError, match="does not reproduce the report's Kossen / uniform"):
+        ppat_ablation.write_ppat_ablation(tmp_path / "other", *arguments[:-1], 200, 1)
+    assert not (tmp_path / "other").exists()
+    # A disease without the ablation of every seed is left out, and without any, all is.
+    ppat_ablation.ppat_ablation_path(suite_dirs[22], "glaucoma").unlink()
+    partial = ppat_ablation.write_ppat_ablation(tmp_path / "partial", *arguments)
+    assert set(pd.read_csv(partial[1])["disease"]) == {"dr"}
+    assert "No PPAT ablation of glaucoma for 1 of the 2 model seeds" in capsys.readouterr().out
+    assert ppat_ablation.write_ppat_ablation(tmp_path, *arguments[:2], ["glaucoma"], *arguments[3:]) == []
+    assert "just ppat-ablation" in capsys.readouterr().out
 
 
 def test_report_writes_the_replay_metrics_of_each_disease_with_replay_files(suite_dir, capsys):

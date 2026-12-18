@@ -15,6 +15,7 @@ from active_testing_benchmark.reporting import (
     loss_distribution,
     outputs,
     pool_counts,
+    ppat_ablation,
     rank_tests,
     replay_mechanism,
     seed_set,
@@ -170,6 +171,9 @@ def write_seed_set_outputs(
       (`write_seed_set_loss_outputs`).
     - `replay_mechanism.csv` reports each replay metric as the mean over the model seeds with
       the range across them (`replay_mechanism.write_replay_mechanism`).
+    - `ppat_ablation_table`, `ppat_ablation_per_seed.csv` and `ppat_ablation_intervals`
+      compare PPAT without its proxy correction with Kossen and full PPAT, when every seed
+      has the ablation files (`ppat_ablation.write_ppat_ablation`).
     """
     if report_dir is not None:
         outputs.check_report_dir(report_dir)
@@ -218,6 +222,16 @@ def write_seed_set_outputs(
     )
     band_figure = figures.band_ratio_interval_plot(band_summary)
     written += figures.save_figure(band_figure, analysis_dir, "band_ratio_intervals")
+    written += ppat_ablation.write_ppat_ablation(
+        analysis_dir,
+        errors,
+        {seed: suite.directory for seed, suite in zip(seeds.seeds, seeds.suites)},
+        seeds.suites[0].diseases,
+        summary,
+        band_summary,
+        n_boot,
+        seed,
+    )
 
     diagnostics = seed_set.mean_surrogate_diagnostics(seeds)
     quality = statistics.surrogate_quality_summary(
