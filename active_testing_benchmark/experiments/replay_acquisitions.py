@@ -31,6 +31,7 @@ import argparse
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -444,19 +445,58 @@ def load_cached_ensemble(
     return train_resnet_ensemble(None, None, classes, config, device, cache_dir)
 
 
-def replay_benchmark_run(
-    run: BenchmarkRun, *, extra_seeds: int = 0, device: str | None = None
-) -> ReplayTables:
-    """Rebuild a run's model, deep ensemble and evaluation source, replay it and check it.
+@dataclass(frozen=True)
+class LoadedRun:
+    """What a finished benchmark run used, rebuilt from its metadata (`load_benchmark_run`).
+
+    `source` is the prepared evaluation source before any predictions are cached, `model`
+    the model under test and `auxiliary` the cached deep ensemble as surrogate and proxy.
+    `sample_ids` gives the sample ID of every source image, in source order.
+    """
+
+    source: EvaluationPool
+    model: nn.Module
+    auxiliary: AuxiliaryModels
+    design: ReplayDesign
+    device: str
+    num_classes: int
+    sample_ids: tuple[str, ...]
+
+
+@lru_cache(maxsize=1)
+def load_evaluation_source(
+    disease: str,
+    split: str,
+    image_size: int,
+    data_root: str,
+    device: str,
+    protected_columns: tuple[str, ...],
+) -> tuple[EvaluationPool, tuple[str, ...]]:
+    """The prepared evaluation source of a disease on the device, with its sample IDs.
+
+    Loading the images takes most of the setup time of a replay and does not depend on the
+    model seed, so the last source is kept. The runs of one disease should follow each other.
+    """
+    dataset = FairVisionData(
+        disease=disease,
+        split=split,
+        transform=create_image_transform(image_size, training=False),
+        class_to_idx=CLASS_TO_IDX[disease],
+        fairvision_data_root=Path(data_root),
+    )
+    source = prepare_evaluation_pool(dataset, device, list(protected_columns))
+    return source, tuple(dataset.sample_ids)
+
+
+def load_benchmark_run(run: BenchmarkRun, device: str | None = None) -> LoadedRun:
+    """Rebuild the model under test, the cached deep ensemble and the evaluation source of a run.
 
     Everything comes from the run's metadata: the checkpoint, the seed, the pool design, the
     protected attributes, the evaluation split and the device. Another device than the
-    recorded one can change the cached predictions in their last bits and so the draws, in
-    which case the check fails. Raises a `ReplayMismatchError` when the replay differs from
-    the saved curves.
+    recorded one can change the cached predictions in their last bits and so the draws.
+    Nothing is trained (`load_cached_ensemble`).
     """
     configuration = run.configuration
-    disease = configuration["disease"]
     design = ReplayDesign.from_configuration(configuration)
     device = device or configuration["resolved_device"]
     training = TrainingConfig(**configuration["training"])
@@ -478,27 +518,39 @@ def replay_benchmark_run(
         surrogate_kind=REPLAY_SURROGATE_KIND,
         proxy_kind=REPLAY_PROXY_KIND,
     )
-    dataset = FairVisionData(
-        disease=disease,
-        split=evaluation_split(configuration, run.metadata_path),
-        transform=create_image_transform(training.image_size, training=False),
-        class_to_idx=CLASS_TO_IDX[disease],
-        fairvision_data_root=Path(configuration["data_root"]),
+    source, sample_ids = load_evaluation_source(
+        configuration["disease"],
+        evaluation_split(configuration, run.metadata_path),
+        training.image_size,
+        configuration["data_root"],
+        device,
+        design.protected_columns,
     )
-    if len(dataset) != run.metadata["evaluation_size"]:
+    if len(source) != run.metadata["evaluation_size"]:
         raise SuiteError(
-            f"The evaluation source has {len(dataset)} images, the run recorded "
+            f"The evaluation source has {len(source)} images, the run recorded "
             f"{run.metadata['evaluation_size']}"
         )
-    source = prepare_evaluation_pool(dataset, device, list(design.protected_columns))
+    return LoadedRun(source, model, auxiliary, design, device, len(classes), sample_ids)
+
+
+def replay_benchmark_run(
+    run: BenchmarkRun, *, extra_seeds: int = 0, device: str | None = None
+) -> ReplayTables:
+    """Rebuild a run (`load_benchmark_run`), replay it and check it against its saved curves.
+
+    Raises a `ReplayMismatchError` when the replay differs from the saved curves, for
+    example on another device than the recorded one.
+    """
+    loaded = load_benchmark_run(run, device)
     tables = replay_run(
-        source,
-        model,
-        auxiliary,
-        design,
-        device,
-        num_classes=len(classes),
-        sample_ids=list(dataset.sample_ids),
+        loaded.source,
+        loaded.model,
+        loaded.auxiliary,
+        loaded.design,
+        loaded.device,
+        num_classes=loaded.num_classes,
+        sample_ids=list(loaded.sample_ids),
         extra_seeds=extra_seeds,
     )
     saved = pd.read_csv(
