@@ -562,6 +562,10 @@ method beats uniform sampling.
 | `loss_distribution`, `loss_concentration.csv` | Loss concentration curve and per-image loss density, and the top 5% loss share and the errors among the 50 costliest images, per disease (needs `per-image-losses` first) |
 | `manual_inspection`, `manual_inspection.csv` | Eight images drawn from the 50 costliest DR images of the suite's evaluation source (the validation split under `AT_dev`, the test split under `AT_final`) and four correctly classified ones, with the images listed by sample ID (needs `per-image-losses` and the SLO images) |
 | `replay_mechanism.csv` | How Kossen and PPAT treat the costliest 5% of each pool with the deep ensemble, and whether the ensemble shares the confident mistakes of the model under test there, per disease, as the mean over model seeds with their range (needs `replay-acquisitions` first, and `per-image-losses` for the agreement) |
+| `ppat_ablation_table.tex` | Multi-seed sets only: Kossen, PPAT without the proxy correction and full PPAT against uniform sampling and against each other, over all budgets and per budget band, with paired 95% intervals and the model seeds below one (needs `ppat-ablation` first) |
+| `ppat_ablation_table.csv` | The same comparisons at full precision |
+| `ppat_ablation_per_seed.csv` | Each comparison's ratio over all budgets for every model seed |
+| `ppat_ablation_intervals` | The comparisons over all budgets with their intervals, one panel per disease |
 | `provenance.json` | Protocol, seed, git commit and mode of the suite (null when unknown) |
 
 Nothing is written outside the analysis directory unless `--report-dir` is
@@ -693,6 +697,29 @@ continues. `--seed` and `--disease` restrict it, and `--extra-seeds K` adds `K`
 trajectories per pool with method seeds the run never used. The columns are
 described in `reporting/replay_mechanism.py`. Without these files
 `report-results` skips `replay_mechanism.csv` and says so.
+
+#### Ablation of PPAT
+
+`ppat-ablation` runs PPAT without its proxy correction (`lambda_value = 0`) on
+the pools of the expensive surrogate tier. Everything else is the run's: the
+pools, the method seeds, the budget and the device. Kossen and this variant
+differ only in the acquisition score, and full PPAT against it shows what the
+correction adds. The ablation is post hoc, so its intervals are exploratory and
+not part of the Holm correction.
+
+```bash
+just ppat-ablation reports/active-testing/thesis-seeds-final
+```
+
+Every reference risk must equal the saved one, and unchanged PPAT must
+reproduce the saved curves of the first two pools exactly, or the ablation stops
+and writes nothing for that disease. `--check N` runs only the second check, on
+`N` pools, and writes nothing. It saves `ppat_ablation_<disease>.csv` next to
+each suite's runs and skips a file that exists. The final set takes about 70
+minutes on an Apple M1. On a multi-seed set where every seed has these files,
+`report-results` writes `ppat_ablation_table`, `ppat_ablation_per_seed.csv` and
+`ppat_ablation_intervals`, and first checks that its ratios for Kossen and full
+PPAT reproduce the report's ratio tables.
 
 #### Pool diagnostics
 
