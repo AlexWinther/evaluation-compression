@@ -479,9 +479,9 @@ The diagnostics are:
 | `surrogate_class_frequency_error` | Largest gap between the ensemble's mean class probability and the class frequency (calibration in the large, the direct cause of ASE bias) |
 | `member_disagreement` | Mean fraction of images on which two members predict different classes |
 | `xwed_spearman` | Rank correlation of the XWED score with the true loss. XWED targets where a label would most improve the surrogate, not where the loss is, so low or negative values are expected |
-| `ppat_proxy_correlation` | Correlation of the PPAT proxy loss L(f(x), argmax g(x)) with the true loss (λ = 0.5 helps above 0.25) |
+| `ppat_proxy_correlation` | Per-image correlation of the PPAT proxy loss L(f(x), argmax g(x)) with the true loss. A rough indication only: the paper's rule of thumb (λ = 0.5 helps above 0.25, Sec. 3.3) is for a correlation between estimators that a single run cannot measure |
 | `ppat_soft_proxy_correlation` | The same for the soft proxy loss, an ablation |
-| `ppat_lambda_dagger` | The variance-minimising λ of PPAT Prop. 3.4 on the holdout. λ = 0.5 reduces variance when this exceeds 0.25. The largest possible gain is about the squared proxy correlation |
+| `ppat_lambda_dagger` | The λ that minimises the upper bound on PPAT's variance (Prop. 3.4), computed on the holdout. The bound is lower at λ = 0.5 than at λ = 0 when this exceeds 0.25. This is our own reading of the bound, not a condition from the paper, and it does not show that the variance is lower. In the final run it did not match the measured effect of the correction |
 | `proxy_auc`, `proxy_accuracy`, `proxy_class_frequency_error` | Label quality of the proxy, including whether its hard labels ignore the rare class |
 
 They are logged to MLflow under `diagnostics/` and saved in the metadata JSON

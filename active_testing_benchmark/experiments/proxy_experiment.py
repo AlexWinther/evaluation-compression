@@ -1,9 +1,11 @@
 """Compare candidate PPAT proxies on the holdout of an AT checkpoint, before any benchmark.
 
 PPAT reduces variance only when the proxy loss L(f(x), g(x)) correlates with the true
-loss of the model under test f (Ashouritaklimi et al., 2026, Prop. 3.2). Fixed
-lambda = 1/2 helps when that correlation exceeds about 1/4. This experiment measures it
-for proxies that need no fine-tuning, so the proxy can be chosen up front:
+loss of the model under test f (Ashouritaklimi et al., 2026, Prop. 3.2). This experiment
+measures that correlation per image for proxies that need no fine-tuning, so the proxy can
+be chosen up front. It is a rough indication only: the paper's rule of thumb that a fixed
+lambda = 1/2 helps above about 1/4 (Sec. 3.3) is for a correlation between estimators, which
+a single run cannot measure (`diagnostics.proxy_diagnostics`). The candidates are:
 
     imagenet_probe   logistic regression on frozen ImageNet ResNet-18 features
     retfound_probe   logistic regression on frozen RETFound features

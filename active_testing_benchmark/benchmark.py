@@ -41,8 +41,10 @@ from active_testing_benchmark.pool_allocation import class_allocation
 # it, so their comparison isolates the estimator and the proposal score.
 EXPLORATION = 0.2
 
-# PPAT's conservative fixed coefficient (Ashouritaklimi et al., 2026, Sec. 3.3). It
-# reduces variance relative to LURE when the proxy correlation exceeds about 1/4.
+# PPAT's more conservative fixed coefficient (Ashouritaklimi et al., 2026, Sec. 3.3). By the
+# paper's rule of thumb it lowers the variance relative to LURE under the same proposals when
+# the LURE estimate and its control variate correlate above about 1/4, with proxy losses on a
+# scale comparable to the true losses. That correlation cannot be measured in a single run.
 PPAT_LAMBDA = 0.5
 
 # Resampled pools come from their own random stream, keyed by (seed, repetition, stream),

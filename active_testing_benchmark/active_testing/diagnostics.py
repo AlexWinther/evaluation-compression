@@ -90,13 +90,26 @@ def proxy_diagnostics(
 
     Returns:
         ppat_proxy_correlation: Pearson correlation of the hard proxy loss with the
-            true loss. PPAT with lambda = 1/2 beats LURE when this exceeds about 1/4,
-            if both losses have similar spread (Prop. 3.2 and Sec. 3.3).
+            true loss, per image. It is not the rho of the paper's rule of thumb
+            (Sec. 3.3), under which lambda = 1/2 lowers the variance relative to LURE
+            when rho exceeds 1/4. That rho is the correlation between the LURE estimate
+            and the LURE estimate of the correction, under the same proposals and with
+            proxy losses on a scale comparable to the true losses, and it cannot be
+            estimated from a single run. Read this value as a rough indication only.
         ppat_soft_proxy_correlation: the same for the soft proxy loss.
         ppat_lambda_dagger: the proposal-free coefficient sum(l c) / sum(c^2) with
-            c the centred hard proxy loss (Prop. 3.4). Fixed lambda = 1/2 reduces
-            variance when it lies in (0, 2 lambda), that is, when this exceeds 1/4.
-            It is a check, not a value to tune lambda with.
+            c the centred hard proxy loss. It minimises the upper bound on PPAT's
+            variance of Prop. 3.4, not the variance itself, and is the target of the
+            paper's plug-in estimate. The paper defines it on the pool, here it is
+            computed on the holdout. The bound is quadratic in lambda, so it is lower
+            at lambda = 1/2 than at lambda = 0 exactly when this value exceeds 1/4.
+            That threshold is our own reading of the bound, and the paper states none
+            for this coefficient. It compares two bounds, so it does not show that
+            lambda = 1/2 lowers the variance. In the final run it did not match the
+            measured effect of the correction (largest value for the deep ensemble on
+            DR, where the PPAT ablation shows no clear effect). It equals the proxy
+            correlation times the ratio of the spreads of the true and the proxy
+            losses, so the two differ when the spreads do.
         proxy_auc: AUC of the proxy for the labels (binary or one-vs-rest macro).
         proxy_accuracy: accuracy of the hard proxy labels.
         proxy_class_frequency_error: largest gap between a class's hard proxy
