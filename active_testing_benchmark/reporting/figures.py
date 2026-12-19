@@ -824,10 +824,14 @@ def diagnostics_scatter_plot(
     `seed_set.diagnostic_fits`, and `panels` are the `seed_set.DiagnosticPanel`s to draw, one
     panel each. A point is one model seed in one disease (colour) and surrogate tier (hollow
     for the cheap tier, filled for the expensive one), with the 95% interval of its own MSE
-    ratio as a thin bar. The line is the least-squares fit through all points of the panel
-    and the shaded band its 95% bootstrap interval over model seeds. Each panel states the
-    correlation of the log MSE ratio with the diagnostic and its interval. A panel with an
-    identity line marks with dashes where the measured ratio equals the predicted one.
+    ratio as a thin bar. Each disease has its own least-squares line, solid within the range of
+    its points and dotted beyond that range. The extension is an extrapolation, drawn only
+    so that the slope stays visible where the points of a disease lie close together. Each
+    panel states, per disease, the correlation of the log MSE ratio with the diagnostic and
+    its 95% bootstrap interval over model seeds. The interval carries the uncertainty of the
+    fit, so the band of the line in `bands` is not drawn, which keeps the panel readable. A
+    panel with an identity line marks with dashes where the measured ratio equals the
+    predicted one.
     """
     diseases = present_diseases(points)
     with figure_style():
@@ -835,18 +839,34 @@ def diagnostics_scatter_plot(
         axes = figure.subplots(1, len(panels), squeeze=False)[0]
         for ax, panel in zip(axes, panels):
             in_panel = points[points["method"] == panel.method]
-            band = bands[bands["method"] == panel.method]
-            fit = fits[fits["method"] == panel.method].iloc[0]
             ax.axhline(1, color="black", lw=0.8, zorder=1)
             if panel.identity_line:
                 ax.axline(
                     (1, 1), (1.1, 1.1), color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8,
                     zorder=1,
                 )  # fmt: skip
-            ax.fill_between(
-                band["value"], band["lo"], band["hi"], color=NEUTRAL_COLOR, alpha=0.15, lw=0
-            )
-            ax.plot(band["value"], band["fit"], color=NEUTRAL_COLOR, lw=1.2, zorder=2)
+            x_lower, x_upper = in_panel["value"].min(), in_panel["value"].max()
+            if panel.log_x:
+                x_lower, x_upper = x_lower / 1.03, x_upper * 1.03
+            panel_fits = fits[fits["method"] == panel.method].set_index("disease")
+            for row, disease in enumerate(d for d in diseases if d in panel_fits.index):
+                color = DISEASE_COLORS[disease]
+                fit = panel_fits.loc[disease]
+                band = bands[(bands["method"] == panel.method) & (bands["disease"] == disease)]
+                # The fitted line over the whole panel, dotted where it leaves the points.
+                extent = np.array([x_lower, x_upper])
+                fitted_extent = np.log(extent) if panel.log_x else extent
+                ax.plot(
+                    extent, np.exp(fit["slope"] * fitted_extent + fit["intercept"]),
+                    color=color, lw=0.9, ls=":", zorder=2,
+                )  # fmt: skip
+                ax.plot(band["value"], band["fit"], color=color, lw=1.2, zorder=2)
+                ax.text(
+                    0.03, 0.97 - 0.07 * row,
+                    f"r = {fit['correlation']:.2f} "
+                    f"[{fit['correlation_lo']:.2f}, {fit['correlation_hi']:.2f}]",
+                    transform=ax.transAxes, ha="left", va="top", fontsize=7, color=color,
+                )  # fmt: skip
             for (disease, tier), group in in_panel.groupby(["disease", "surrogate_tier"]):
                 color = DISEASE_COLORS[disease]
                 ratio = group["geo_mean_ratio"]
@@ -858,50 +878,55 @@ def diagnostics_scatter_plot(
                 )  # fmt: skip
             ax.set_yscale("log")
             lower, upper = in_panel["lo"].min(), in_panel["hi"].max()
-            ax.set_ylim(lower / 1.05, upper * 1.05)
+            # Room above the points for one correlation per disease.
+            ax.set_ylim(lower / 1.05, upper * (upper / lower) ** 0.2)
             if upper / lower > 20:
                 _decade_ticks(ax.yaxis, lower, upper)
             else:
                 set_ratio_ticks(ax.yaxis, lower, upper)
             if panel.log_x:
                 ax.set_xscale("log")
-                x_lower, x_upper = in_panel["value"].min() / 1.03, in_panel["value"].max() * 1.03
                 ax.set_xlim(x_lower, x_upper)
                 _ticks_within(ax.xaxis, INSET_LOG_TICKS, x_lower, x_upper)
             ax.minorticks_off()
             ax.set_title(METHOD_LABELS[panel.method], loc="left")
             ax.set_xlabel(panel.axis_label)
-            ax.text(
-                0.03, 0.97,
-                f"r = {fit['correlation']:.2f} "
-                f"[{fit['correlation_lo']:.2f}, {fit['correlation_hi']:.2f}]",
-                transform=ax.transAxes, ha="left", va="top", fontsize=7,
-            )  # fmt: skip
             ax.tick_params(length=2)
             sns.despine(ax=ax)
         axes[0].set_ylabel("MSE relative to uniform sampling")
         marker = {"ls": "", "color": NEUTRAL_COLOR}
-        handles = [
-            Line2D([], [], color=DISEASE_COLORS[d], lw=2, label=DISEASE_LABELS[d])
-            for d in diseases
-        ]
-        handles += [
-            Line2D(
-                [], [], marker="o", ms=5, mfc="white", mew=1.0,
-                label=tier_label("cheap"), **marker,
-            ),
-            Line2D([], [], marker="o", ms=5, label=tier_label("expensive"), **marker),
-            Line2D([], [], color=NEUTRAL_COLOR, lw=1.2, label="Linear fit"),
+        # One legend column per encoding: the diseases, the surrogate tiers, then the lines.
+        # The dotted extension of a fit has no entry. The caption of the figure explains it.
+        columns = [
+            [
+                Line2D([], [], color=DISEASE_COLORS[d], lw=2, label=DISEASE_LABELS[d])
+                for d in diseases
+            ],
+            [
+                Line2D(
+                    [], [], marker="o", ms=5, mfc="white", mew=1.0,
+                    label=tier_label("cheap"), **marker,
+                ),
+                Line2D([], [], marker="o", ms=5, label=tier_label("expensive"), **marker),
+            ],
+            [Line2D([], [], color=NEUTRAL_COLOR, lw=1.2, label="Linear fit per disease")],
         ]  # fmt: skip
         if any(panel.identity_line for panel in panels):
-            handles.append(
+            columns[-1].append(
                 Line2D(
                     [], [], color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8,
                     label=IDENTITY_LABEL,
                 )
             )  # fmt: skip
+        # Matplotlib fills a legend column by column, so every column gets the same number of
+        # entries, with empty ones where it has fewer.
+        empty = Line2D([], [], ls="", label="")
+        n_rows = max(len(column) for column in columns)
+        handles = [
+            handle for column in columns for handle in column + [empty] * (n_rows - len(column))
+        ]
         figure.legend(
-            handles=handles, loc="lower center", ncol=3, frameon=False,
+            handles=handles, loc="lower center", ncol=len(columns), frameon=False,
             bbox_to_anchor=(0.5, 0.98),
         )  # fmt: skip
         figure.tight_layout()

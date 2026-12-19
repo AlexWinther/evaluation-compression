@@ -325,7 +325,7 @@ def write_diagnostics_scatter(
 
     `per_seed` is `seed_set.per_seed_ratio_summary`. `diagnostics_scatter` relates the MSE
     ratio of every model seed to the diagnostic of that seed's own surrogates, with a
-    linear fit per method (`seed_set.diagnostic_fits`).
+    linear fit per method and disease (`seed_set.diagnostic_fits`).
     """
     points = seed_set.diagnostic_points(seeds, per_seed)
     fits, bands = seed_set.diagnostic_fits(points, n_boot, seed)

@@ -311,23 +311,29 @@ def diagnostic_fits(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """A least-squares line of the log MSE ratio on each diagnostic, with bootstrap bands.
 
-    `points` is `diagnostic_points`. Each panel fits one line through all its points, the
-    log MSE ratio against the diagnostic (its log for a `log_x` panel). The intervals come
+    `points` is `diagnostic_points`. Each panel fits one line per disease through the points
+    of that disease, the log MSE ratio against the diagnostic (its log for a `log_x` panel).
+    The diseases are fitted separately because their MSE ratios lie at different levels, so
+    one line through both mostly measures the difference between the diseases. For ASE it
+    even reverses the sign of the relation within each disease. The intervals come
     from a bootstrap over model seeds: a replicate draws seeds with replacement and takes
     every point of a drawn seed, since the points of one seed share a model. The repetition
     noise of each point is not resampled. It weakens the correlation that can be measured,
     because part of the spread of the MSE ratios is noise that no diagnostic can predict.
 
-    Returns the fits, one row per panel with `method`, `diagnostic`, `n_points`, `slope`,
-    `intercept` and `correlation`, each of the last three with `_lo` and `_hi`. And the
-    bands, one row per panel and grid point with `method`, `value` (the diagnostic),
-    `fit`, `lo` and `hi` (MSE ratios). A panel with fewer than `MIN_FIT_POINTS` points has
-    no row in either.
+    Returns the fits, one row per panel and disease with `method`, `diagnostic`, `disease`,
+    `n_points`, `slope`, `intercept` and `correlation`, each of the last three with `_lo`
+    and `_hi`. And the bands, one row per panel, disease and grid point with `method`,
+    `disease`, `value` (the diagnostic, within the range of that disease's points), `fit`,
+    `lo` and `hi` (MSE ratios). A disease with fewer than `MIN_FIT_POINTS` points in a
+    panel has no row in either.
     """
     rng = np.random.default_rng(seed)
     fits, bands = [], []
-    for panel in panels:
-        in_panel = points[points["method"] == panel.method]
+    panel_of_method = {panel.method: panel for panel in panels}
+    in_panels = points[points["method"].isin(list(panel_of_method))]
+    for (method, disease), in_panel in in_panels.groupby(["method", "disease"], sort=False):
+        panel = panel_of_method[method]
         # A line needs at least three points to have a correlation worth reporting.
         if len(in_panel) < MIN_FIT_POINTS:
             continue
@@ -351,6 +357,7 @@ def diagnostic_fits(
             {
                 "method": panel.method,
                 "diagnostic": panel.diagnostic,
+                "disease": disease,
                 "n_points": len(in_panel),
                 "slope": slope,
                 "intercept": intercept,
@@ -365,6 +372,7 @@ def diagnostic_fits(
             pd.DataFrame(
                 {
                     "method": panel.method,
+                    "disease": disease,
                     "value": np.exp(grid) if panel.log_x else grid,
                     "fit": np.exp(slope * grid + intercept),
                     "lo": np.exp(lo),
@@ -372,4 +380,6 @@ def diagnostic_fits(
                 }
             )
         )
+    if not fits:
+        return pd.DataFrame(columns=["method", "disease"]), pd.DataFrame()
     return pd.DataFrame(fits), pd.concat(bands, ignore_index=True)

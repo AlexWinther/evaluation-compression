@@ -2277,8 +2277,12 @@ def test_report_on_a_multi_seed_set_combines_the_seeds_and_lists_each_one(tmp_pa
     # Every seed's diagnostics meet its own ratios: two seeds, two diseases and two tiers.
     points = pd.read_csv(analysis / "diagnostics_scatter.csv")
     assert set(points.groupby("method").size()) == {8}
-    fits = pd.read_csv(analysis / "diagnostics_fit.csv").set_index("method")
-    assert fits.loc["KossenActiveTesting", "diagnostic"] == "kossen_predicted_variance_ratio"
+    # Each disease is fitted on its own, since one line through both mixes their levels.
+    fits = pd.read_csv(analysis / "diagnostics_fit.csv").set_index(["method", "disease"])
+    for disease in ("dr", "glaucoma"):
+        fit = fits.loc[("KossenActiveTesting", disease)]
+        assert fit["diagnostic"] == "kossen_predicted_variance_ratio"
+        assert fit["n_points"] == 4
     assert (analysis / "diagnostics_scatter.pdf").exists()
     # The synthetic set has no per-image losses, so the loss summary is left out with a note.
     assert not (analysis / "loss_distribution.pdf").exists()
@@ -2341,28 +2345,42 @@ def test_multi_seed_set_fails_when_a_seed_has_no_suite_and_names_it(tmp_path):
     assert not (directory / "analysis").exists()
 
 
-def test_diagnostic_fits_recover_a_known_line_and_resample_whole_model_seeds():
-    # Five model seeds with two points each, exactly on log(ratio) = 2 log(value) - 0.1.
-    values = np.linspace(0.8, 1.2, 10)
+def test_diagnostic_fits_recover_the_line_of_each_disease_and_resample_whole_model_seeds():
+    # Five model seeds with two points per disease. DR lies exactly on
+    # log(ratio) = 2 log(value) - 0.1, and glaucoma on a rising line at a far higher level
+    # and at lower values, so one line through both diseases would fall.
+    dr_values = np.linspace(0.8, 1.2, 10)
+    glaucoma_values = np.linspace(0.5, 0.7, 10)
     points = pd.DataFrame(
         {
             "method": "KossenActiveTesting",
-            statistics.MODEL_SEED: np.repeat(np.arange(5), 2),
-            "value": values,
-            "geo_mean_ratio": np.exp(2 * np.log(values) - 0.1),
+            "disease": np.repeat(["dr", "glaucoma"], 10),
+            statistics.MODEL_SEED: np.tile(np.repeat(np.arange(5), 2), 2),
+            "value": np.concatenate([dr_values, glaucoma_values]),
+            "geo_mean_ratio": np.concatenate(
+                [np.exp(2 * np.log(dr_values) - 0.1), np.exp(np.log(glaucoma_values) + 3.0)]
+            ),
         }
     )
     panel = seed_set.DiagnosticPanel("KossenActiveTesting", "diagnostic", "label", log_x=True)
 
     fits, bands = seed_set.diagnostic_fits(points, n_boot=50, seed=0, panels=(panel,))
 
-    fit = fits.iloc[0]
-    assert (fit["slope"], fit["intercept"]) == pytest.approx((2.0, -0.1))
-    assert fit["correlation"] == pytest.approx(1.0)
+    fits = fits.set_index("disease")
+    assert (fits.loc["dr", "slope"], fits.loc["dr", "intercept"]) == pytest.approx((2.0, -0.1))
+    assert (fits.loc["glaucoma", "slope"], fits.loc["glaucoma", "intercept"]) == pytest.approx(
+        (1.0, 3.0)
+    )
+    assert fits["correlation"].to_numpy() == pytest.approx([1.0, 1.0])
+    assert fits["n_points"].tolist() == [10, 10]
     # Points on one line stay on it in every replicate, so the band has no width.
-    assert (fit["slope_lo"], fit["slope_hi"]) == pytest.approx((2.0, 2.0))
+    assert (fits.loc["dr", "slope_lo"], fits.loc["dr", "slope_hi"]) == pytest.approx((2.0, 2.0))
     assert bands["lo"].to_numpy() == pytest.approx(bands["fit"].to_numpy())
-    assert bands["value"].iloc[[0, -1]].to_numpy() == pytest.approx([0.8, 1.2])
+    # The band of a disease spans the points of that disease only.
+    dr_band = bands[bands["disease"] == "dr"]
+    assert dr_band["value"].iloc[[0, -1]].to_numpy() == pytest.approx([0.8, 1.2])
+    glaucoma_band = bands[bands["disease"] == "glaucoma"]
+    assert glaucoma_band["value"].iloc[[0, -1]].to_numpy() == pytest.approx([0.5, 0.7])
 
 
 def model_losses(losses):

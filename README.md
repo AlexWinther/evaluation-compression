@@ -607,9 +607,12 @@ combined over the model seeds:
   ran the oracle sweeps, and the real surrogates combine every seed. The
   diagnostics are averaged over the seeds.
 - `diagnostics_scatter` plots the MSE ratio of every model seed against the
-  diagnostic of that seed's own surrogates, with a linear fit per method and a
-  bootstrap band over model seeds. `diagnostics_fit.csv` holds the slopes and
-  correlations.
+  diagnostic of that seed's own surrogates, with a linear fit per method and
+  disease and the bootstrap interval of its correlation over model seeds. The
+  diseases are fitted separately because their MSE ratios lie at different
+  levels. The dotted part of a line extends the fit beyond the points of its
+  disease.
+  `diagnostics_fit.csv` holds the slopes and correlations.
 - The loss distribution draws the concentration curve of every model and of the
   per-image loss averaged over the models, and counts in how many models each
   image is among the costliest 5%. `loss_concentration.csv` then reports how much
