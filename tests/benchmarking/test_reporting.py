@@ -4,6 +4,7 @@ import shutil
 import warnings
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties, findfont
 from matplotlib.lines import AxLine
@@ -428,6 +429,19 @@ def test_surrogate_quality_figure_plots_the_predicted_variance_ratio_against_the
         assert "holdout" not in text.lower()
         assert "noise-free" not in text.lower()
         assert "gain" not in text.lower()
+
+
+@pytest.mark.parametrize("color", ["#eb6834", figures.NEUTRAL_COLOR])
+def test_a_single_interval_band_is_visible_on_its_own(color):
+    ax = Figure().subplots()
+    x = pd.Series([0.0, 1.0])
+
+    figures.draw_band(ax, x, x, x + 1, color)
+
+    (band,) = ax.collections
+    assert band.get_alpha() == figures.BAND_ALPHA
+    assert band.get_linewidth()[0] > 0
+    assert to_hex(band.get_edgecolor()[0]) == color
 
 
 def test_surrogate_quality_summary_recovers_a_known_ratio_per_benchmark_run():

@@ -52,6 +52,10 @@ METHOD_STYLES = {
     "PredictionPoweredActiveTesting": ("#008300", "--"),
     "ActiveSurrogateEstimator": ("#6250d6", "-."),
 }
+# Opacity of the fill of an interval band and the width of its edge, both in the colour of the
+# band's line. A lighter fill without an edge is nearly invisible where no other band overlaps.
+BAND_ALPHA = 0.3
+BAND_EDGE_WIDTH = 0.4
 # Ratio ticks shown on log axes, kept to those inside the axis limits.
 RATIO_TICKS = (0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 3, 4, 5)
 
@@ -133,6 +137,13 @@ def draw_interval(
             xytext=(-4 if left else 4, 0), textcoords="offset points",
             ha="right" if left else "left", va="center", fontsize=fontsize,
         )  # fmt: skip
+
+
+def draw_band(ax: Axes, x: pd.Series, lo: pd.Series, hi: pd.Series, color: str) -> None:
+    """Shade the interval band from `lo` to `hi` over `x` in the style shared by all figures."""
+    ax.fill_between(
+        x, lo, hi, facecolor=color, edgecolor=color, alpha=BAND_ALPHA, lw=BAND_EDGE_WIDTH
+    )
 
 
 # Methods of the ratio interval plot, from bottom to top. ASE is left out because its
@@ -275,9 +286,7 @@ def ratio_curve_plot(
                 curve = shown[(shown["disease"] == disease) & (shown["method"] == method)]
                 curve = curve.sort_values("budget")
                 color, line_style = METHOD_STYLES[method]
-                ax.fill_between(
-                    curve["budget"], curve[lo], curve[hi], color=color, alpha=0.15, lw=0
-                )
+                draw_band(ax, curve["budget"], curve[lo], curve[hi], color)
                 ax.plot(
                     curve["budget"], curve["mse_ratio"], color=color, ls=line_style, lw=1.6,
                     label=METHOD_LABELS[method],
@@ -437,10 +446,8 @@ def label_savings_plot(
                 for method in methods:
                     curve = in_disease[in_disease["method"] == method].sort_values("n_labels")
                     color, line_style = METHOD_STYLES[method]
-                    ax.fill_between(
-                        curve["n_labels"], curve[f"{column}_sim_lo"], curve[f"{column}_sim_hi"],
-                        color=color, alpha=0.15, lw=0,
-                    )  # fmt: skip
+                    lo, hi = curve[f"{column}_sim_lo"], curve[f"{column}_sim_hi"]
+                    draw_band(ax, curve["n_labels"], lo, hi, color)
                     ax.plot(
                         curve["n_labels"], curve[column], color=color, ls=line_style, lw=1.6,
                         label=METHOD_LABELS[method],
@@ -524,7 +531,7 @@ def ase_rmse_plot(
 
     def draw(ax: Axes, curve: pd.DataFrame, color: str, line_style: str) -> None:
         curve = curve.sort_values("budget")
-        ax.fill_between(curve["budget"], curve["lo"], curve["hi"], color=color, alpha=0.15, lw=0)
+        draw_band(ax, curve["budget"], curve["lo"], curve["hi"], color)
         ax.plot(curve["budget"], curve["rmse"], color=color, ls=line_style, lw=1.6)
 
     with figure_style():
