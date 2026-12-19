@@ -593,63 +593,107 @@ def ase_rmse_plot(
     return figure
 
 
-# Oracle sweeps of the surrogate-quality figure: surrogate kind -> (line style, legend label).
-# Each sweep is drawn as a line over its noise levels, starting at the perfect oracle. Dashes
-# are kept for the identity line of the Kossen panel, so no sweep is dashed. The thesis suite
-# runs only the noisy oracle. Runs of the model-noisy oracle in an older suite are not drawn.
-ORACLE_SWEEPS = {
-    "noisy_oracle": ("-", "Noisy oracle"),
-}
+# Surrogate kinds whose runs form the oracle lines: the perfect oracle and the noisy oracles.
+# Runs of the model-noisy oracle in an older suite are not drawn.
+ORACLE_KINDS = ("oracle", "noisy_oracle")
+# The label noise axis is linear below this level, the lowest one the thesis suite runs, and
+# logarithmic above it, so that the perfect oracle can be drawn at zero.
+ORACLE_NOISE_LINEAR_BELOW = 0.01
+ORACLE_NOISE_TICKS = (0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
+# The axis ends just outside the perfect oracle and the highest noise level (0.5, where a
+# label says nothing about the class), so their markers are not cut off.
+ORACLE_NOISE_LIMITS = (-0.0012, 0.56)
+# Ratio ticks of the oracle figure, which spans three orders of magnitude.
+ORACLE_RATIO_TICKS = (0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 4)
+
+
+def _draw_oracle_line(ax: Axes, oracles: pd.DataFrame, method: str) -> None:
+    """The MSE ratio of `method` at every measured noise level, with its interval band."""
+    color, line_style = METHOD_STYLES[method]
+    line = oracles[oracles["method"] == method].sort_values("oracle_noise")
+    draw_band(ax, line["oracle_noise"], line["lo"], line["hi"], color)
+    ax.plot(
+        line["oracle_noise"], line["geo_mean_ratio"], color=color, ls=line_style, lw=1.4,
+        marker="o", ms=3.5, label=f"{METHOD_LABELS[method]}, oracle", zorder=3,
+    )  # fmt: skip
+
+
+def _draw_realized_ratios(ax: Axes, realized: pd.DataFrame) -> None:
+    """A labeled horizontal line at the MSE ratio each method reaches with the deep ensemble.
+
+    The highest line is labeled above and the others below, so that close lines stay readable.
+    """
+    for _, row in realized.iterrows():
+        color, line_style = METHOD_STYLES[row["method"]]
+        ratio = row["geo_mean_ratio"]
+        ax.axhline(ratio, color=color, ls=line_style, lw=0.9, alpha=0.75, zorder=2)
+        above = ratio == realized["geo_mean_ratio"].max()
+        ax.annotate(
+            f"{METHOD_LABELS[row['method']]}, deep ensemble: {ratio:.2f}", (0, ratio),
+            xytext=(2, 3 if above else -3), textcoords="offset points",
+            va="bottom" if above else "top", fontsize=7, color=color,
+        )  # fmt: skip
+
+
+def oracle_noise_plot(
+    quality: pd.DataFrame, figsize: tuple[float, float] = (FULL_WIDTH, 3.1)
+) -> Figure:
+    """MSE ratio with oracle surrogates against their label noise, one panel per disease.
+
+    `quality` is the output of `statistics.surrogate_quality_summary`. Each method has one line
+    over the noise levels, which starts at the perfect oracle (no noise) and shows how the MSE
+    ratio rises as the surrogate degrades. Only the marked levels were measured, and the 95%
+    bands join their intervals. The horizontal lines are the ratios the same methods reach with
+    the deep ensemble. In a multi-seed set these combine every model seed, while the oracle
+    lines cover only the seeds that ran the oracle sweeps.
+    """
+    oracles = quality[quality["surrogate_kind"].isin(ORACLE_KINDS)]
+    realized = quality[quality["surrogate_tier"] == "expensive"]
+    shown = pd.concat([oracles, realized])
+    diseases = present_diseases(shown)
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(1, len(diseases), sharex=True, sharey=True, squeeze=False)[0]
+        y_min, y_max = shown["lo"].min() / 1.25, shown["hi"].max() * 1.25
+        for ax, disease in zip(axes, diseases):
+            ax.axhline(1, color="black", lw=0.8, zorder=1)
+            for method in statistics.SURROGATE_QUALITY_METHODS:
+                _draw_oracle_line(ax, oracles[oracles["disease"] == disease], method)
+            _draw_realized_ratios(ax, realized[realized["disease"] == disease])
+            ax.set_xscale("symlog", linthresh=ORACLE_NOISE_LINEAR_BELOW, linscale=0.6)
+            ax.set_xlim(ORACLE_NOISE_LIMITS)
+            ax.set_xticks(ORACLE_NOISE_TICKS, [f"{tick:g}" for tick in ORACLE_NOISE_TICKS])
+            ax.set_yscale("log")
+            ax.set_ylim(y_min, y_max)
+            _ticks_within(ax.yaxis, ORACLE_RATIO_TICKS, y_min, y_max)
+            ax.minorticks_off()
+            ax.set_title(DISEASE_LABELS[disease], loc="left")
+            ax.set_xlabel("Label noise of the oracle ($p$)")
+            ax.tick_params(length=2)
+            sns.despine(ax=ax)
+        axes[0].set_ylabel("MSE relative to uniform sampling")
+        handles, labels = axes[0].get_legend_handles_labels()
+        figure.legend(
+            handles, labels, loc="lower center", ncol=len(handles), frameon=False,
+            bbox_to_anchor=(0.5, 0.98),
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
+def write_surrogate_quality(directory: Path, quality: pd.DataFrame) -> list[Path]:
+    """Write `surrogate_quality.csv` and the `oracle_noise` figure into `directory`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    csv_path = directory / "surrogate_quality.csv"
+    quality.to_csv(csv_path, index=False)
+    return [csv_path, *save_figure(oracle_noise_plot(quality), directory, "oracle_noise")]
+
+
 # Line style and legend label of the line where the MSE ratio equals the predicted one.
 IDENTITY_LINE_STYLE = "--"
 IDENTITY_LABEL = "MSE ratio = predicted variance ratio"
-
-
-@dataclass(frozen=True)
-class SurrogateQualityPanel:
-    """One panel of the surrogate-quality figure: a method against the tuning-split diagnostic
-    that predicts its MSE ratio.
-
-    With `identity_line`, the diagnostic predicts the MSE ratio itself, so a dashed line marks
-    where the measured ratio equals the predicted one. Both axes are then logarithmic.
-    `inset_bounds` places the enlarged region of the real surrogates (left, bottom, width,
-    height, as fractions of the panel) in a corner that the oracle sweeps leave empty.
-    """
-
-    method: str
-    diagnostic: str
-    axis_label: str
-    log_x: bool
-    inset_bounds: tuple[float, float, float, float]
-    identity_line: bool = False
-
-
-SURROGATE_QUALITY_PANELS = (
-    # The predicted variance ratio is the variance of one Kossen draw over that of one uniform
-    # draw (see GLOSSARY.md), the quantity the MSE ratio measures on the evaluation pool.
-    SurrogateQualityPanel(
-        method="KossenActiveTesting",
-        diagnostic="kossen_predicted_variance_ratio",
-        axis_label="Predicted variance ratio\n(tuning split, 1 = same as uniform)",
-        log_x=True,
-        # The sweeps rise from the perfect oracle at the lower left to the real surrogates.
-        inset_bounds=(0.56, 0.08, 0.4, 0.4),
-        identity_line=True,
-    ),
-    # The proxy correlation only orders the proxies, it predicts no MSE ratio (Ashouritaklimi
-    # et al., 2026, Prop. 3.2), so the PPAT panel has no identity line.
-    SurrogateQualityPanel(
-        method="PredictionPoweredActiveTesting",
-        diagnostic="ppat_proxy_correlation",
-        axis_label="Correlation of proxy loss and true loss\n(tuning split)",
-        log_x=False,
-        # The sweeps fall from the real surrogates to the perfect oracle at the lower right.
-        inset_bounds=(0.09, 0.08, 0.4, 0.4),
-    ),
-)
-# Candidate ticks of the insets around the real surrogates.
-INSET_LOG_TICKS = (0.8, 0.9, 1, 1.1, 1.2)
-INSET_LINEAR_TICKS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6)
+# Candidate ticks of a logarithmic diagnostic axis in the diagnostics scatter.
+DIAGNOSTIC_LOG_TICKS = (0.8, 0.9, 1, 1.1, 1.2)
 
 
 def _decade_ticks(axis, lower: float, upper: float) -> None:
@@ -662,153 +706,6 @@ def _decade_ticks(axis, lower: float, upper: float) -> None:
 def _ticks_within(axis, candidates: tuple[float, ...], lower: float, upper: float) -> None:
     ticks = [tick for tick in candidates if lower < tick < upper]
     axis.set_ticks(ticks, [f"{tick:g}" for tick in ticks])
-
-
-def _draw_surrogate_quality(
-    ax: Axes, shown: pd.DataFrame, x: str, diseases: list[str], identity_line: bool
-) -> None:
-    """Oracle sweep lines, perfect-oracle stars and real-surrogate circles on `ax`.
-
-    With `identity_line`, a dashed line marks where the MSE ratio equals the value on the x axis.
-    Two points on log-log axes give the line y = x.
-    """
-    ax.axhline(1, color="black", lw=0.8, zorder=1)
-    if identity_line:
-        ax.axline((1, 1), (10, 10), color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8, zorder=1)
-    for disease in diseases:
-        color = DISEASE_COLORS[disease]
-        in_disease = shown[shown["disease"] == disease]
-        oracle = in_disease[in_disease["surrogate_kind"] == "oracle"]
-        for kind, (line_style, _) in ORACLE_SWEEPS.items():
-            sweep = in_disease[in_disease["surrogate_kind"] == kind].sort_values("oracle_noise")
-            sweep = pd.concat([oracle, sweep])
-            ax.plot(
-                sweep[x], sweep["geo_mean_ratio"], color=color, ls=line_style, lw=1.2,
-                marker=".", ms=4, zorder=2,
-            )  # fmt: skip
-        ax.plot(
-            oracle[x], oracle["geo_mean_ratio"], marker="*", ms=10, ls="", color=color, zorder=3
-        )
-        for tier in TIER_LABELS:
-            real = in_disease[in_disease["surrogate_tier"] == tier]
-            ax.errorbar(
-                real[x], real["geo_mean_ratio"],
-                yerr=[real["geo_mean_ratio"] - real["lo"], real["hi"] - real["geo_mean_ratio"]],
-                fmt=TIER_STYLES[tier].marker, ms=7, color=color, mfc=tier_face_color(tier, color),
-                mec=color, mew=1.5, lw=1.2, capsize=2, zorder=4,
-            )  # fmt: skip
-
-
-def _surrogate_quality_inset(ax: Axes, shown: pd.DataFrame, panel: SurrogateQualityPanel) -> None:
-    """Enlarge the region of the real surrogates, which lie close together, in a corner."""
-    x, log_x = panel.diagnostic, panel.log_x
-    diseases = present_diseases(shown)
-    real = shown[shown["surrogate_tier"].isin(list(TIER_LABELS))]
-    if real.empty:
-        return
-    inset = ax.inset_axes(list(panel.inset_bounds))
-    _draw_surrogate_quality(inset, shown, x, diseases, panel.identity_line)
-    inset.set_yscale("log")
-    y_min, y_max = real["lo"].min() / 1.06, real["hi"].max() * 1.06
-    inset.set_ylim(y_min, y_max)
-    set_ratio_ticks(inset.yaxis, y_min, y_max)
-    if log_x:
-        inset.set_xscale("log")
-        x_min, x_max = real[x].min() / 1.08, real[x].max() * 1.08
-        candidates = INSET_LOG_TICKS
-    else:
-        x_min, x_max = real[x].min() - 0.05, real[x].max() + 0.05
-        candidates = INSET_LINEAR_TICKS
-    inset.set_xlim(x_min, x_max)
-    _ticks_within(inset.xaxis, candidates, x_min, x_max)
-    inset.minorticks_off()
-    inset.tick_params(length=2, labelsize=7)
-    ax.indicate_inset_zoom(inset, edgecolor=NEUTRAL_COLOR, alpha=0.6)
-
-
-def surrogate_quality_plot(
-    quality: pd.DataFrame,
-    panels: tuple[SurrogateQualityPanel, ...] = SURROGATE_QUALITY_PANELS,
-    figsize: tuple[float, float] = (FULL_WIDTH, 3.9),
-) -> Figure:
-    """Observed MSE ratio against a tuning-split surrogate diagnostic, one panel per method.
-
-    `quality` is `statistics.surrogate_quality_summary` joined with the diagnostics of each
-    benchmark run, with variance gains already shown as predicted variance ratios
-    (`statistics.with_predicted_variance_ratios`). Lines are the oracle sweeps, which start at
-    the perfect oracle (star), so they show how the MSE ratio rises as the surrogate degrades.
-    Circles with 95% intervals are the real surrogates, hollow for the cheap tier and filled
-    for the expensive one, and each panel repeats their region enlarged in an inset. Colour is
-    the disease. The Kossen panel marks with a dashed line where the measured MSE ratio equals
-    the predicted variance ratio.
-    """
-    diseases = present_diseases(quality)
-    with figure_style():
-        figure = Figure(figsize=figsize)
-        axes = figure.subplots(1, len(panels), sharey=True, squeeze=False)[0]
-        for ax, panel in zip(axes, panels):
-            x = panel.diagnostic
-            shown = quality[quality["method"] == panel.method].dropna(subset=[x])
-            _draw_surrogate_quality(ax, shown, x, diseases, panel.identity_line)
-            ax.set_yscale("log")
-            _decade_ticks(ax.yaxis, quality["lo"].min(), quality["hi"].max())
-            if panel.log_x:
-                ax.set_xscale("log")
-                # Explicit limits, since the identity line would otherwise widen them.
-                x_min, x_max = shown[x].min() / 1.5, shown[x].max() * 1.5
-                _decade_ticks(ax.xaxis, x_min, x_max)
-                ax.set_xlim(x_min, x_max)
-            ax.minorticks_off()
-            ax.set_title(METHOD_LABELS[panel.method], loc="left")
-            ax.set_xlabel(panel.axis_label)
-            ax.tick_params(length=2)
-            sns.despine(ax=ax)
-            _surrogate_quality_inset(ax, shown, panel)
-        axes[0].set_ylabel("MSE relative to uniform sampling")
-        marker = {"ls": "", "color": NEUTRAL_COLOR}
-        handles = [
-            Line2D([], [], color=DISEASE_COLORS[d], lw=2, label=DISEASE_LABELS[d])
-            for d in diseases
-        ]
-        handles += [
-            Line2D([], [], color=NEUTRAL_COLOR, ls=style, lw=1.2, marker=".", ms=4, label=label)
-            for style, label in ORACLE_SWEEPS.values()
-        ]
-        handles += [
-            Line2D([], [], marker="*", ms=10, label="Perfect oracle", **marker),
-            Line2D(
-                [], [], marker="o", ms=7, mfc="white", mew=1.5,
-                label=tier_label("cheap"), **marker,
-            ),
-            Line2D(
-                [], [], marker="o", ms=7, mew=1.5, label=tier_label("expensive"),
-                **marker,
-            ),
-        ]  # fmt: skip
-        if any(panel.identity_line for panel in panels):
-            handles.append(
-                Line2D(
-                    [], [], color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8,
-                    label=IDENTITY_LABEL,
-                )
-            )  # fmt: skip
-        figure.legend(
-            handles=handles, loc="lower center", ncol=4, frameon=False,
-            bbox_to_anchor=(0.5, 0.98), columnspacing=1.2,
-        )  # fmt: skip
-        figure.tight_layout()
-    return figure
-
-
-def write_surrogate_quality(directory: Path, quality: pd.DataFrame) -> list[Path]:
-    """Write `surrogate_quality.csv` and the `surrogate_quality` figure into `directory`."""
-    directory.mkdir(parents=True, exist_ok=True)
-    csv_path = directory / "surrogate_quality.csv"
-    quality.to_csv(csv_path, index=False)
-    return [
-        csv_path,
-        *save_figure(surrogate_quality_plot(quality), directory, "surrogate_quality"),
-    ]
 
 
 def diagnostics_scatter_plot(
@@ -887,7 +784,7 @@ def diagnostics_scatter_plot(
             if panel.log_x:
                 ax.set_xscale("log")
                 ax.set_xlim(x_lower, x_upper)
-                _ticks_within(ax.xaxis, INSET_LOG_TICKS, x_lower, x_upper)
+                _ticks_within(ax.xaxis, DIAGNOSTIC_LOG_TICKS, x_lower, x_upper)
             ax.minorticks_off()
             ax.set_title(METHOD_LABELS[panel.method], loc="left")
             ax.set_xlabel(panel.axis_label)

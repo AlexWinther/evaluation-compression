@@ -547,8 +547,9 @@ def significance_direction(summary: pd.DataFrame, alpha: float = ALPHA) -> pd.Se
     return pd.Series(np.where(significant, direction, ""), index=summary.index)
 
 
-# Surrogate-based sampling methods whose MSE ratio the surrogate-quality figure relates to the
-# surrogate diagnostics. ASE estimates rather than samples with its surrogate, so it is left out.
+# Surrogate-based sampling methods whose MSE ratio the surrogate-quality table relates to the
+# surrogate diagnostics and the `oracle_noise` figure shows. ASE estimates rather than samples
+# with its surrogate, so it is left out.
 SURROGATE_QUALITY_METHODS = ("KossenActiveTesting", "PredictionPoweredActiveTesting")
 # Columns of `suite.surrogate_quality_errors` that identify one benchmark run.
 RUN_KEYS = ["disease", "surrogate_kind", "proxy_kind", "oracle_noise"]
@@ -642,8 +643,8 @@ def surrogate_quality_summary(
     interval are computed as in `geo_mean_ratio_summary`, but separately for every benchmark
     run (oracle runs included), with a fresh generator per run. Returns one row per run and
     method with the `RUN_KEYS`, `surrogate_tier` (missing for oracle runs), `method`,
-    `n_reps`, `geo_mean_ratio`, `lo` and `hi`. No p-values are reported, since the figure
-    only shows the intervals of the real surrogates.
+    `n_reps`, `geo_mean_ratio`, `lo` and `hi`. No p-values are reported, since the
+    `oracle_noise` figure only shows intervals.
     """
     rows = []
     for keys, in_run in errors.groupby(RUN_KEYS):

@@ -7,7 +7,6 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties, findfont
-from matplotlib.lines import AxLine
 from matplotlib.text import Text
 import numpy as np
 import pandas as pd
@@ -54,7 +53,7 @@ METHODS = (
 )
 SEEDS = {"dr": 11, "glaucoma": 22}
 # The surrogate and proxy kinds of each surrogate tier, plus an oracle surrogate and a noisy
-# one, which belong to no tier and appear only in the surrogate-quality figure.
+# one, which belong to no tier and appear only in the oracle figure.
 SUITE_SETTINGS = (
     ("resnet_ensemble", "resnet_ensemble", 0.0),
     ("forest", "imagenet_probe", 0.0),
@@ -230,7 +229,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "band_ratio_intervals",
         "subgroup_ratio_intervals_kossen",
         "subgroup_ratio_intervals_ppat",
-        "surrogate_quality",
+        "oracle_noise",
     )
     for figure in figures:
         for suffix in (".pdf", ".png"):
@@ -384,51 +383,53 @@ def test_surrogate_quality_relates_every_benchmark_run_to_its_surrogate_diagnost
     assert (quality["geo_mean_ratio"] <= quality["hi"]).all()
 
 
-def test_surrogate_quality_figure_plots_the_predicted_variance_ratio_against_the_identity():
-    rows = []
-    for kind, tier, ratio, correlation in (
-        ("oracle", None, 0.01, 1.0),
-        ("forest", "cheap", 1.1, 0.2),
-        ("resnet_ensemble", "expensive", 0.9, 0.3),
-    ):
-        for method in statistics.SURROGATE_QUALITY_METHODS:
-            rows.append(
-                {
-                    "disease": "dr",
-                    "surrogate_kind": kind,
-                    "proxy_kind": kind,
-                    "oracle_noise": 0.0,
-                    "surrogate_tier": tier,
-                    "method": method,
-                    "geo_mean_ratio": ratio,
-                    "lo": ratio / 1.1,
-                    "hi": ratio * 1.1,
-                    "kossen_predicted_variance_ratio": ratio,
-                    "ppat_proxy_correlation": correlation,
-                }
-            )
+def oracle_quality(noise_levels=(0.0, 0.1, 0.5)):
+    """A surrogate-quality table of one disease with an oracle sweep and both real surrogates."""
+    runs = [
+        ("oracle" if noise == 0 else "noisy_oracle", None, noise, 0.01 + 2 * noise)
+        for noise in noise_levels
+    ]
+    runs += [("forest", "cheap", 0.0, 1.1), ("resnet_ensemble", "expensive", 0.0, 0.9)]
+    rows = [
+        {
+            "disease": "dr",
+            "surrogate_kind": kind,
+            "oracle_noise": noise,
+            "surrogate_tier": tier,
+            "method": method,
+            "geo_mean_ratio": ratio * scale,
+            "lo": ratio * scale / 1.1,
+            "hi": ratio * scale * 1.1,
+        }
+        for kind, tier, noise, ratio in runs
+        for method, scale in zip(statistics.SURROGATE_QUALITY_METHODS, (1.0, 0.8))
+    ]
+    # Out of order, as the table sorts the noisy oracles before the perfect one.
+    return pd.DataFrame(rows[::-1])
 
-    figure = figures.surrogate_quality_plot(pd.DataFrame(rows))
 
-    kossen, ppat = figure.axes[:2]
-    assert kossen.get_xscale() == "log"
-    assert kossen.get_xlabel().startswith("Predicted variance ratio")
-    # The dashed line where the measured MSE ratio equals the predicted variance ratio.
-    identity = [line for line in kossen.lines if isinstance(line, AxLine)]
-    assert len(identity) == 1
-    assert identity[0].get_linestyle() == "--"
-    (x1, y1), (x2, y2) = identity[0].get_xy1(), identity[0].get_xy2()
-    assert (x1, x2) == (y1, y2)
-    assert not any(isinstance(line, AxLine) for line in ppat.lines)
-    assert ppat.get_xscale() == "linear"
-    labels = [kossen.get_xlabel(), ppat.get_xlabel()]
-    legend = [text.get_text() for text in figure.legends[0].get_texts()]
-    assert all("tuning split" in label for label in labels)
-    assert "Perfect oracle" in legend
-    for text in labels + legend:
-        assert "holdout" not in text.lower()
-        assert "noise-free" not in text.lower()
-        assert "gain" not in text.lower()
+def test_oracle_figure_plots_the_ratio_over_the_noise_levels_from_the_perfect_oracle():
+    figure = figures.oracle_noise_plot(oracle_quality())
+
+    (ax,) = figure.axes
+    curves = {line.get_label(): line for line in ax.lines if "oracle" in line.get_label()}
+    assert set(curves) == {"Kossen, oracle", "PPAT, oracle"}
+    for label, scale in (("Kossen, oracle", 1.0), ("PPAT, oracle", 0.8)):
+        assert curves[label].get_xdata().tolist() == [0.0, 0.1, 0.5]
+        expected = [0.01 * scale, 0.21 * scale, 1.01 * scale]
+        assert curves[label].get_ydata().tolist() == pytest.approx(expected)
+    # The perfect oracle has no noise, so the axis must reach zero, with every point inside.
+    lower, upper = ax.get_xlim()
+    assert lower < 0 and upper > 0.5
+    assert len(ax.collections) == 2
+
+
+def test_oracle_figure_prints_the_ratio_reached_with_the_deep_ensemble():
+    figure = figures.oracle_noise_plot(oracle_quality())
+
+    (ax,) = figure.axes
+    notes = [text.get_text() for text in ax.texts]
+    assert sorted(notes) == ["Kossen, deep ensemble: 0.90", "PPAT, deep ensemble: 0.72"]
 
 
 @pytest.mark.parametrize("color", ["#eb6834", figures.NEUTRAL_COLOR])

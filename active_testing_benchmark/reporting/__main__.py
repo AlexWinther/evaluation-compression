@@ -162,8 +162,8 @@ def write_seed_set_outputs(
     repetitions (`statistics.SeedBootstrap`). Three things differ from one suite:
 
     - `per_seed_ratio_table` and `per_seed_model_table` list every model seed on its own.
-    - The oracle settings of the surrogate-quality figure come from the seeds that ran the
-      oracle sweeps, while its real surrogates combine every seed. The diagnostics are
+    - The oracle lines of the `oracle_noise` figure come from the seeds that ran the
+      oracle sweeps, while its deep ensemble lines combine every seed. The diagnostics are
       averaged over the seeds (`seed_set.mean_surrogate_diagnostics`).
     - `diagnostics_scatter` relates the MSE ratio of every model seed to the diagnostics
       of its own surrogates (`write_diagnostics_scatter`).
