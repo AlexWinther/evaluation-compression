@@ -75,6 +75,7 @@ AGREEMENT_METRICS = (
 # The metrics of `mechanism_metrics`, in the order of the output.
 METRICS = (
     "top_proposal_over_uniform",
+    "top_variance_part_over_uniform",
     "loss_proportional_over_uniform",
     "top_surrogate_expected_loss",
     "top_true_loss",
@@ -287,7 +288,20 @@ def mechanism_metrics(
     - `top_proposal_over_uniform`: the probability mass that the method's first proposal puts
       on the costliest images, over their mass under uniform sampling (their share of the
       pool). It says how many times as often as uniform sampling the method draws them.
-    - `loss_proportional_over_uniform`: the same for a proposal proportional to the true
+    - `top_variance_part_over_uniform`: the part the costliest images have in the variance of
+      a single draw from the method's first proposal, over their part under uniform
+      sampling. One draw from a proposal `q` on a pool of `N` images with losses `l` gives
+      the estimate `l_i / (N q_i)` with variance `sum_i l_i^2 / (N^2 q_i) - R^2`, where `R`
+      is the pool's risk (the variance of `diagnostics.variance_gain`). The sum splits into
+      one term per image, and the part of the costliest images is the sum of theirs. Under
+      uniform sampling `q_i = 1 / N`, so the ratio is `sum l_i^2 / (N q_i)` over `sum l_i^2`,
+      both over the costliest images. Below one, the proposal makes the costliest images add
+      less to the error of a draw than uniform sampling does. This differs from
+      `top_proposal_over_uniform`, which is their total probability: a method can draw them
+      more often in total and still have a larger part, when it draws a few of them much less
+      often than uniform sampling. It describes one draw from the first proposal and ignores
+      how the proposal changes as images are labeled.
+    - `loss_proportional_over_uniform`: the same as `top_proposal_over_uniform` for a proposal proportional to the true
       loss, the share of the pool's loss the costliest images hold over their share of the
       pool. It does not depend on the method and is the ideal the surrogate aims at.
     - `top_surrogate_expected_loss` and `top_true_loss`: the deep ensemble's expected loss
@@ -303,7 +317,7 @@ def mechanism_metrics(
       `per_image`, the per-image loss table of this model seed, and are missing without it.
       Like the surrogate metrics, they do not depend on the method.
 
-    The first four are means over the pools (repetitions) and `top_labeled_at_share` is a
+    The first five are means over the pools (repetitions) and `top_labeled_at_share` is a
     mean over every replayed trajectory. `max_lure_weight_at_share` is the median over the
     trajectories, the typical largest weight, since a single draw with a small probability
     makes the mean depend on one trajectory. The two at-share metrics are missing when the
@@ -329,6 +343,10 @@ def mechanism_metrics(
         for short_name in REPLAY_METHODS:
             proposal = pools[f"first_proposal_{short_name}"].to_numpy()[rows]
             record[short_name] = proposal[top].sum() / uniform_share
+            squared_losses = losses[top] ** 2
+            record[f"{short_name}_variance_part"] = (
+                squared_losses / (len(rows) * proposal[top])
+            ).sum() / squared_losses.sum()
         per_pool.append(record)
     per_pool = pd.DataFrame(per_pool).set_index("repetition")
     if per_image is None:
@@ -365,6 +383,7 @@ def mechanism_metrics(
         n_labels = np.round(labeled_share * pool_size)
         values = {
             "top_proposal_over_uniform": per_pool[short_name].mean(),
+            "top_variance_part_over_uniform": per_pool[f"{short_name}_variance_part"].mean(),
             "loss_proportional_over_uniform": per_pool["loss_proportional_over_uniform"].mean(),
             "top_surrogate_expected_loss": per_pool["top_surrogate_expected_loss"].mean(),
             "top_true_loss": per_pool["top_true_loss"].mean(),

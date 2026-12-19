@@ -2615,6 +2615,9 @@ def test_replay_metrics_describe_how_each_method_treats_the_costliest_images():
     kossen, ppat = "KossenActiveTesting", "PredictionPoweredActiveTesting"
     assert metrics[kossen, "top_proposal_over_uniform"] == pytest.approx(2.0)
     assert metrics[ppat, "top_proposal_over_uniform"] == pytest.approx(1.0)
+    # Twice the uniform probability halves the costliest image's part of a draw's variance.
+    assert metrics[kossen, "top_variance_part_over_uniform"] == pytest.approx(0.5)
+    assert metrics[ppat, "top_variance_part_over_uniform"] == pytest.approx(1.0)
     # Neither surrogate metric depends on the method.
     for method in (kossen, ppat):
         assert metrics[method, "loss_proportional_over_uniform"] == pytest.approx(10 / 11.9 / 0.05)
