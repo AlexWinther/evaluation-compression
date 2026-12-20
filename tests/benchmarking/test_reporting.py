@@ -295,6 +295,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "subgroup_ratio_table_ase.tex",
         "subgroup_ratio_summary_stratified.csv",
         "oracle_diagnostic_correlation.csv",
+        "predicted_variance_ratio_accuracy.csv",
         "surrogate_quality.csv",
         "provenance.json",
     }
@@ -806,6 +807,41 @@ def test_oracle_diagnostic_correlations_relate_each_diagnostic_to_the_log_mse_ra
     assert ppat["spearman"] == pytest.approx(-1.0)
     # Two settings are too few for a correlation.
     assert statistics.oracle_diagnostic_correlations(pd.DataFrame(rows[:4])).empty
+
+
+def test_predicted_variance_ratio_accuracy_compares_kossen_with_its_prediction_per_setting():
+    # A real setting whose measured ratio is 10% above the prediction, and an oracle setting
+    # whose prediction is twice too pessimistic. Only Kossen's rows are compared.
+    real = {
+        "disease": "dr",
+        "surrogate_kind": "forest",
+        "proxy_kind": "imagenet_probe",
+        "oracle_noise": 0.0,
+        "surrogate_tier": "cheap",
+        "method": "KossenActiveTesting",
+        "geo_mean_ratio": 1.1,
+        "kossen_predicted_variance_ratio": 1.0,
+    }
+    oracle = {
+        **real,
+        "surrogate_kind": "oracle",
+        "proxy_kind": "oracle",
+        "surrogate_tier": np.nan,
+        "geo_mean_ratio": 0.1,
+        "kossen_predicted_variance_ratio": 0.2,
+    }
+    ppat = {**real, "method": "PredictionPoweredActiveTesting", "geo_mean_ratio": 0.5}
+    quality = pd.DataFrame([real, ppat, oracle])
+
+    accuracy = statistics.predicted_variance_ratio_accuracy(quality)
+
+    # Ordered by the prediction, so the oracle setting comes first.
+    assert accuracy["surrogate_kind"].tolist() == ["oracle", "forest"]
+    assert accuracy["measured_over_predicted"].tolist() == pytest.approx([0.5, 1.1])
+    assert accuracy["measured_minus_predicted"].tolist() == pytest.approx([-0.1, 0.1])
+    # Runs that did not record the diagnostic have nothing to compare.
+    without = quality.drop(columns="kossen_predicted_variance_ratio")
+    assert statistics.predicted_variance_ratio_accuracy(without).empty
 
 
 def test_subgroup_ratio_summary_keeps_a_left_out_group_as_a_row_without_estimates():
@@ -2313,6 +2349,22 @@ def test_report_on_a_multi_seed_set_combines_the_seeds_and_lists_each_one(tmp_pa
     n_reps = quality.groupby("surrogate_kind")["n_reps"].first()
     assert n_reps["oracle"] == 4 and n_reps["resnet_ensemble"] == 8
     assert quality["kossen_predicted_variance_ratio"].notna().all()
+    # A real setting compares the geometric means over the seeds of the prediction and the
+    # measured ratio, which are those of its points in the diagnostics scatter.
+    accuracy = pd.read_csv(analysis / "predicted_variance_ratio_accuracy.csv")
+    real_settings = accuracy.dropna(subset=["surrogate_tier"])
+    assert len(accuracy) == len(quality) / 2 and len(real_settings) == 4
+    scatter = pd.read_csv(analysis / "diagnostics_scatter.csv")
+    kossen_points = scatter[scatter["method"] == "KossenActiveTesting"]
+    log_quotient = np.log(kossen_points["geo_mean_ratio"] / kossen_points["value"])
+    setting_keys = ["disease", "surrogate_tier"]
+    expected_quotient = np.exp(
+        log_quotient.groupby([kossen_points[key] for key in setting_keys]).mean()
+    )
+    quotient = real_settings.set_index(setting_keys)["measured_over_predicted"]
+    assert quotient.reindex(expected_quotient.index).to_numpy() == pytest.approx(
+        expected_quotient.to_numpy()
+    )
     for name in (
         "ratio_intervals.pdf",
         "label_savings_table.tex",

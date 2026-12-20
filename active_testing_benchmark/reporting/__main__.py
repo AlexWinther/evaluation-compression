@@ -51,6 +51,8 @@ SUBGROUP_TABLE_METHODS = ("ase",)
 # The subgroup summary of the stratified baselines and the oracle diagnostic correlations.
 STRATIFIED_SUBGROUP_FILENAME = "subgroup_ratio_summary_stratified.csv"
 ORACLE_CORRELATION_FILENAME = "oracle_diagnostic_correlation.csv"
+# How far Kossen's measured MSE ratio lies from its predicted variance ratio, per setting.
+PREDICTION_ACCURACY_FILENAME = "predicted_variance_ratio_accuracy.csv"
 
 
 def write_ase_and_rank_tests(
@@ -134,6 +136,7 @@ def write_outputs(
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(suite.analysis_dir, quality)
     written += write_oracle_correlations(suite.analysis_dir, quality)
+    written += write_predicted_variance_ratio_accuracy(suite.analysis_dir, quality)
     subgroups = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     written += write_subgroup_outputs(suite.analysis_dir, subgroups, counts, summary, n_boot, seed)
     written += write_stratified_subgroup_summary(
@@ -250,6 +253,7 @@ def write_seed_set_outputs(
     quality = statistics.with_predicted_variance_ratios(quality)
     written += figures.write_surrogate_quality(analysis_dir, quality)
     written += write_oracle_correlations(analysis_dir, quality)
+    written += write_predicted_variance_ratio_accuracy(analysis_dir, quality)
 
     subgroups = seed_set.across_seeds(
         seeds, lambda suite: subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
@@ -511,6 +515,23 @@ def write_oracle_correlations(analysis_dir: Path, quality: pd.DataFrame) -> list
         return []
     path = analysis_dir / ORACLE_CORRELATION_FILENAME
     correlations.to_csv(path, index=False)
+    return [path]
+
+
+def write_predicted_variance_ratio_accuracy(
+    analysis_dir: Path, quality: pd.DataFrame
+) -> list[Path]:
+    """Write `PREDICTION_ACCURACY_FILENAME` from the surrogate-quality table.
+
+    The table compares Kossen's measured MSE ratio with its predicted variance ratio in every
+    oracle and real setting (`statistics.predicted_variance_ratio_accuracy`). Nothing is
+    written when the runs did not record the diagnostic.
+    """
+    accuracy = statistics.predicted_variance_ratio_accuracy(quality)
+    if accuracy.empty:
+        return []
+    path = analysis_dir / PREDICTION_ACCURACY_FILENAME
+    accuracy.to_csv(path, index=False)
     return [path]
 
 

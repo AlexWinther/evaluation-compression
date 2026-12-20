@@ -630,6 +630,41 @@ def oracle_diagnostic_correlations(quality: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def predicted_variance_ratio_accuracy(quality: pd.DataFrame) -> pd.DataFrame:
+    """How far Kossen's measured MSE ratio lies from its predicted variance ratio, per setting.
+
+    `quality` is the surrogate-quality table, as in `oracle_diagnostic_correlations`. The
+    predicted variance ratio is a direct prediction of Kossen's MSE ratio, so the two can be
+    compared without a fit. A correlation only says whether the prediction orders the settings
+    correctly, while `measured_over_predicted` also says whether its level is right. Below one
+    the prediction was too pessimistic, above one too optimistic. The proxy correlation of
+    PPAT predicts no ratio, so PPAT has no such comparison.
+
+    The comparison is made per setting and not per model seed, because most of the spread
+    between the seeds of a real setting is repetition noise, which no diagnostic can predict.
+    In a multi-seed set both ratios of a setting are geometric means over the model seeds that
+    ran it (`seed_set.mean_surrogate_diagnostics`), so their quotient is the geometric mean of
+    the per-seed quotients.
+
+    Returns one row per setting, oracle and real, in order of the prediction, with `RUN_KEYS`,
+    `surrogate_tier` (missing for oracle settings), `predicted_variance_ratio`,
+    `measured_mse_ratio`, `measured_over_predicted` and `measured_minus_predicted`. Empty when
+    the runs did not record the diagnostic.
+    """
+    method = "KossenActiveTesting"
+    diagnostic, _ = ORACLE_DIAGNOSTICS[method]
+    if diagnostic not in quality.columns:
+        return pd.DataFrame()
+    settings = quality[quality["method"] == method].dropna(subset=[diagnostic, "geo_mean_ratio"])
+    accuracy = settings[[*RUN_KEYS, "surrogate_tier"]].assign(
+        predicted_variance_ratio=settings[diagnostic],
+        measured_mse_ratio=settings["geo_mean_ratio"],
+        measured_over_predicted=settings["geo_mean_ratio"] / settings[diagnostic],
+        measured_minus_predicted=settings["geo_mean_ratio"] - settings[diagnostic],
+    )
+    return accuracy.sort_values("predicted_variance_ratio", ignore_index=True)
+
+
 def surrogate_quality_summary(
     errors: pd.DataFrame,
     methods: tuple[str, ...] = SURROGATE_QUALITY_METHODS,

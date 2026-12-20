@@ -556,6 +556,7 @@ method beats uniform sampling.
 | `band_ratio_intervals` | The ratio intervals per disease and budget band |
 | `oracle_noise` | MSE ratio of Kossen and PPAT with oracle surrogates against their label noise, starting at the perfect oracle, with the ratios reached with the deep ensemble as horizontal lines |
 | `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, with its surrogate diagnostics (variance gains shown as predicted variance ratios) |
+| `predicted_variance_ratio_accuracy.csv` | Kossen's measured MSE ratio divided by its predicted variance ratio (and their difference) for every oracle and real setting, in order of the prediction |
 | `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat`, with Holm-significant ratios printed and each group's expected `N` and `pos.` per pool on the left (needs the FairVision metadata) |
 | `subgroup_ratio_table_ase.tex` | The same comparison for ASE as a table, since its ratios span two orders of magnitude |
 | `subgroup_ratio_summary_<method>.csv` | The subgroup comparisons of `kossen`, `ppat` and `ase` at full precision, with p-values Holm-adjusted over every group and across-group row of the method, and the overall row's `p_holm` taken from the overall analysis (`p_holm_family`) |
