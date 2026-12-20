@@ -6,12 +6,14 @@ import pandas as pd
 
 from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
 from active_testing_benchmark.reporting.statistics import (
+    ALL_GROUPS,
     ALL_METHODS,
     ALPHA,
     BASELINE,
     NO_SURROGATE_TIER,
     SURROGATE_FREE_METHODS,
     SURROGATE_METHODS,
+    is_left_out,
     significance_direction,
     with_predicted_variance_ratios,
 )
@@ -220,6 +222,38 @@ def label_savings_table_latex(
             entries.append(_savings_text(row, "share_saved", scale=100, decimals=1))
         lines.append(f"{n_labels} & " + " & ".join(entries) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines) + "\n"
+
+
+def subgroup_ratio_table_latex(summary: pd.DataFrame, alpha: float = ALPHA) -> str:
+    """Reporting groups by (disease, surrogate tier) for one method, as a booktabs tabular.
+
+    `summary` is the output of `statistics.subgroup_ratio_summary`. Cells and marks are as in
+    `ratio_table_latex`. The groups are listed by attribute, in the order of `summary`, and
+    the geometric mean over the groups comes last. The overall risk is left out, since the
+    ratio table reports it over every budget. A group that the label rule leaves out at every
+    budget has a dash.
+    """
+    cells = table_cells(summary, alpha)
+    cells["text"] = cells["text"].mask(is_left_out(cells), "--")
+    cells = cells.set_index(["group", "disease", "surrogate_tier"])
+    diseases = [disease for disease in DISEASE_LABELS if disease in set(summary["disease"])]
+    groups = summary.loc[summary["attribute"] != "", ["attribute", "group"]].drop_duplicates()
+
+    lines = _table_header(diseases, ("Attribute", "Group"))
+    for attribute, in_attribute in groups.groupby("attribute", sort=False):
+        lines.append(r"\midrule")
+        for i, group in enumerate(in_attribute["group"]):
+            name = attribute.capitalize() if i == 0 else ""
+            entries = _row_entries(cells, (group,), diseases)
+            lines.append(f"{name} & {_group_value(group)} & " + " & ".join(entries) + r" \\")
+    entries = _row_entries(cells, (ALL_GROUPS,), diseases)
+    lines += [
+        r"\midrule",
+        r"\multicolumn{2}{l}{Across groups} & " + " & ".join(entries) + r" \\",
+        r"\bottomrule",
+        r"\end{tabular}",
+    ]
     return "\n".join(lines) + "\n"
 
 

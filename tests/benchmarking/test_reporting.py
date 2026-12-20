@@ -234,7 +234,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
     for figure in figures:
         for suffix in (".pdf", ".png"):
             assert (suite_dir / "analysis" / f"{figure}{suffix}").stat().st_size > 0
-    for method in ("kossen", "ppat"):
+    for method in ("kossen", "ppat", "ase"):
         subgroups = pd.read_csv(suite_dir / "analysis" / f"subgroup_ratio_summary_{method}.csv")
         # Per disease and tier: the overall risk, the one subgroup and the mean over groups.
         # The overall risk is compared, since budgets of 50 and 100 labels are above the
@@ -248,7 +248,11 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         assert set(overall_rows["p_holm_family"]) == {"overall"}
         assert set(subgroups.drop(overall_rows.index)["p_holm_family"]) == {"subgroup"}
         ratios = pd.read_csv(suite_dir / "analysis" / "ratio_table.csv")
-        method_name = {"kossen": "KossenActiveTesting", "ppat": "PredictionPoweredActiveTesting"}
+        method_name = {
+            "kossen": "KossenActiveTesting",
+            "ppat": "PredictionPoweredActiveTesting",
+            "ase": "ActiveSurrogateEstimator",
+        }
         expected = ratios[ratios["method"] == method_name[method]].set_index(
             ["disease", "surrogate_tier"]
         )["p_holm"]
@@ -287,6 +291,8 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         "wilcoxon_vs_uniform.csv",
         "subgroup_ratio_summary_kossen.csv",
         "subgroup_ratio_summary_ppat.csv",
+        "subgroup_ratio_summary_ase.csv",
+        "subgroup_ratio_table_ase.tex",
         "subgroup_ratio_summary_stratified.csv",
         "oracle_diagnostic_correlation.csv",
         "surrogate_quality.csv",
@@ -1228,6 +1234,49 @@ def test_label_allocation_reads_the_same_share_of_a_larger_pool():
 def test_label_allocation_fails_without_rows_at_the_share():
     with pytest.raises(ValueError, match="No expensive tier rows at 16% of the pool"):
         statistics.label_allocation(allocation_curves(), "race", share=0.16)
+
+
+def test_subgroup_ratio_table_lists_the_groups_by_attribute_without_the_overall_risk():
+    better = {"geo_mean_ratio": 0.2, "lo": 0.1, "hi": 0.3, "p_holm": 0.01, "n_budgets": 40.0}
+    worse = {"geo_mean_ratio": 3, "lo": 2, "hi": 4, "p_holm": 0.01, "n_budgets": 40.0}
+    left_out = {"n_budgets": 0.0}
+    rows = {
+        statistics.OVERALL_GROUP: worse,
+        "gender=female": worse,
+        "gender=male": better,
+        "race=white": better | {"p_holm": 0.5},
+        "race=asian": left_out,
+        statistics.ALL_GROUPS: better | {"n_budgets": np.nan},
+    }
+    summary = pd.DataFrame(
+        [
+            {
+                "disease": "dr",
+                "surrogate_tier": tier,
+                "attribute": group.split("=")[0] if "=" in group else "",
+                "group": group,
+                **values,
+            }
+            for group, values in rows.items()
+            for tier in ("cheap", "expensive")
+        ]
+    )
+
+    lines = tables.subgroup_ratio_table_latex(summary).splitlines()
+
+    better_text, worse_text = r"\textbf{0.20 [0.10, 0.30]}", r"3.00 [2.00, 4.00]$^{\dagger}$"
+    assert lines[lines.index(r"\midrule") :] == [
+        r"\midrule",
+        rf"Gender & Female & {worse_text} & {worse_text} \\",
+        rf" & Male & {better_text} & {better_text} \\",
+        r"\midrule",
+        r"Race & White & 0.20 [0.10, 0.30] & 0.20 [0.10, 0.30] \\",
+        r" & Asian & -- & -- \\",
+        r"\midrule",
+        rf"\multicolumn{{2}}{{l}}{{Across groups}} & {better_text} & {better_text} \\",
+        r"\bottomrule",
+        r"\end{tabular}",
+    ]
 
 
 def test_allocation_table_has_a_row_per_method_and_a_column_per_disease_and_group():

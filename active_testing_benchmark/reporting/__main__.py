@@ -36,8 +36,18 @@ from active_testing_benchmark.reporting.suite import (
     surrogate_quality_errors,
 )
 
-# Surrogate-based sampling methods of the subgroup analysis, by the name in their outputs.
-SUBGROUP_METHODS = {"kossen": "KossenActiveTesting", "ppat": "PredictionPoweredActiveTesting"}
+# Surrogate methods of the subgroup analysis, by the name in their outputs. ASE follows the
+# same label rule as the others (ADR 0003), counting the labels it acquires. Its estimate does
+# not use them, so its error is the same at every budget, and the rule only decides at which
+# budgets the error of uniform sampling is compared with it.
+SUBGROUP_METHODS = {
+    "kossen": "KossenActiveTesting",
+    "ppat": "PredictionPoweredActiveTesting",
+    "ase": "ActiveSurrogateEstimator",
+}
+# Methods whose subgroup ratios are written as a table instead of a figure. The bias of ASE
+# differs so much between groups that its ratios span two orders of magnitude.
+SUBGROUP_TABLE_METHODS = ("ase",)
 # The subgroup summary of the stratified baselines and the oracle diagnostic correlations.
 STRATIFIED_SUBGROUP_FILENAME = "subgroup_ratio_summary_stratified.csv"
 ORACLE_CORRELATION_FILENAME = "oracle_diagnostic_correlation.csv"
@@ -413,6 +423,9 @@ def write_subgroup_outputs(
 ) -> list[Path]:
     """Write `subgroup_ratio_summary_<method>.csv` and `subgroup_ratio_intervals_<method>`.
 
+    The methods in `SUBGROUP_TABLE_METHODS` get `subgroup_ratio_table_<method>.tex` in place
+    of the figure.
+
     `curves` come from `reporting.suite.subgroup_curves`, for one suite or stacked over the
     model seeds of a multi-seed set. `counts` are the expected pool counts of `pool_counts.suite_pool_counts`, shown in the
     figures next to each group. `overall_summary` is the overall analysis of
@@ -429,6 +442,11 @@ def write_subgroup_outputs(
         csv_path = analysis_dir / f"subgroup_ratio_summary_{name}.csv"
         summary.to_csv(csv_path, index=False)
         written.append(csv_path)
+        if name in SUBGROUP_TABLE_METHODS:
+            table_path = analysis_dir / f"subgroup_ratio_table_{name}.tex"
+            table_path.write_text(tables.subgroup_ratio_table_latex(summary))
+            written.append(table_path)
+            continue
         written += figures.save_figure(
             figures.subgroup_ratio_interval_plot(summary, counts),
             analysis_dir,

@@ -557,7 +557,8 @@ method beats uniform sampling.
 | `oracle_noise` | MSE ratio of Kossen and PPAT with oracle surrogates against their label noise, starting at the perfect oracle, with the ratios reached with the deep ensemble as horizontal lines |
 | `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, with its surrogate diagnostics (variance gains shown as predicted variance ratios) |
 | `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat`, with Holm-significant ratios printed and each group's expected `N` and `pos.` per pool on the left (needs the FairVision metadata) |
-| `subgroup_ratio_summary_<method>.csv` | The same subgroup comparisons at full precision, with p-values Holm-adjusted over every group and across-group row of the method, and the overall row's `p_holm` taken from the overall analysis (`p_holm_family`) |
+| `subgroup_ratio_table_ase.tex` | The same comparison for ASE as a table, since its ratios span two orders of magnitude |
+| `subgroup_ratio_summary_<method>.csv` | The subgroup comparisons of `kossen`, `ppat` and `ase` at full precision, with p-values Holm-adjusted over every group and across-group row of the method, and the overall row's `p_holm` taken from the overall analysis (`p_holm_family`) |
 | `allocation_table.tex`, `allocation_table.csv` | Mean labels per race group at 100 labels, one row per method, for the expensive surrogate tier (stratified methods stratified on race) |
 | `diagnostics_table.tex`, `diagnostics_table.csv` | Surrogate diagnostics on the tuning split for the four real settings, every variance gain shown as a predicted variance ratio |
 | `loss_distribution`, `loss_concentration.csv` | Loss concentration curve and per-image loss density, and the top 5% loss share and the errors among the 50 costliest images, per disease (needs `per-image-losses` first) |
