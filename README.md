@@ -556,7 +556,7 @@ method beats uniform sampling.
 | `band_ratio_intervals` | The ratio intervals per disease and budget band |
 | `oracle_noise` | MSE ratio of Kossen and PPAT with oracle surrogates against their label noise, starting at the perfect oracle, with the ratios reached with the deep ensemble as horizontal lines |
 | `surrogate_quality.csv` | MSE ratio of every benchmark run, oracle surrogates included, with its surrogate diagnostics (variance gains shown as predicted variance ratios) |
-| `predicted_variance_ratio_accuracy.csv` | Kossen's measured MSE ratio divided by its predicted variance ratio (and their difference) for every oracle and real setting, in order of the prediction |
+| `predicted_variance_ratio_accuracy.csv` | The measured MSE ratio of Kossen and of PPAT divided by the method's predicted variance ratio (and their difference) for every oracle and real setting, in order of the prediction, and whether the prediction lies in the interval of the measured ratio (PPAT needs `tuning-diagnostics` first) |
 | `subgroup_ratio_intervals_<method>` | Subgroup MSE ratio with its interval, for `kossen` and `ppat`, with Holm-significant ratios printed and each group's expected `N` and `pos.` per pool on the left (needs the FairVision metadata) |
 | `subgroup_ratio_table_ase.tex` | The same comparison for ASE as a table, since its ratios span two orders of magnitude |
 | `subgroup_ratio_summary_<method>.csv` | The subgroup comparisons of `kossen`, `ppat` and `ase` at full precision, with p-values Holm-adjusted over every group and across-group row of the method, and the overall row's `p_holm` taken from the overall analysis (`p_holm_family`) |
@@ -742,6 +742,26 @@ just pool-diagnostics reports/active-testing/thesis-experiments/<run>
 the classifier's own holdout and on the evaluation pool, and how concentrated
 the classifier's loss is on the pool. The pool diagnostics use the pool labels,
 so they explain a finished run and must not inform choices made before it.
+
+#### Tuning diagnostics
+
+`tuning-diagnostics` adds surrogate diagnostics to a finished final run that the
+run did not record, such as PPAT's predicted variance ratio. Run it on a suite
+or a multi-seed set of the final protocol:
+
+```bash
+just tuning-diagnostics reports/active-testing/thesis-seeds-final
+```
+
+It refits the surrogates of every run from its seed and recomputes all
+surrogate diagnostics on the tuning split, as the benchmark does before
+acquisition. No evaluation label is read. The frozen ImageNet features are
+extracted once per disease and shared by the forests and the probe. It writes
+`tuning_diagnostics.csv` and `tuning_outputs_<disease>.csv` next to the runs of
+each seed, and only when every diagnostic the runs recorded is reproduced
+(`--allow-mismatch` writes anyway). `report-results` then fills the diagnostics
+a run did not record from that file and never replaces a recorded value. The
+ten model seeds take about 20 minutes on an Apple M1.
 
 #### Overview diagram
 
