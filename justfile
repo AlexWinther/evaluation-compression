@@ -397,6 +397,10 @@ pool-diagnostics run *args: requirements
 per-image-losses suite_dir *args: requirements
     uv run python -m active_testing_benchmark.experiments.per_image_losses "$@"
 
+# Recompute the surrogate diagnostics of a final suite or multi-seed set on the tuning split and save them next to its runs
+tuning-diagnostics suite_dir *args: requirements
+    uv run python -m active_testing_benchmark.experiments.tuning_diagnostics "$@"
+
 # Replay the Kossen and PPAT acquisitions of a suite or multi-seed set and save them next to its runs
 replay-acquisitions suite_dir *args: requirements
     uv run python -m active_testing_benchmark.experiments.replay_acquisitions "$@"

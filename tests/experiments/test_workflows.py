@@ -1196,3 +1196,112 @@ def test_replay_never_trains_a_missing_ensemble_member(tmp_path, monkeypatch):
         replay_acquisitions.load_cached_ensemble(
             checkpoint, TrainingConfig(random_state=7), ["no", "yes"], "cpu"
         )
+
+
+class FeatureImages(Dataset):
+    """Images of four numbers whose label depends on them with some noise."""
+
+    def __init__(self, count, seed):
+        generator = torch.Generator().manual_seed(seed)
+        self.images = torch.randn(count, 4, generator=generator)
+        noise = torch.randn(count, generator=generator)
+        self.labels = (self.images[:, 0] + 0.5 * noise > 0).float()
+
+    def __len__(self):
+        return len(self.labels)
+
+    def __getitem__(self, index):
+        return {"image": self.images[index], "label": self.labels[index]}
+
+
+def test_low_cost_models_from_shared_features_equal_those_fitted_from_images():
+    from torch.utils.data import DataLoader
+
+    from active_testing_benchmark.active_testing.surrogate import FrozenFeatureProbe
+    from active_testing_benchmark.experiments.tuning_diagnostics import fit_low_cost_models
+    from active_testing_benchmark.modeling.train import member_seeds
+
+    torch.manual_seed(0)
+    extractor = nn.Linear(4, 6).requires_grad_(False)
+    fitting, tuning = FeatureImages(60, seed=1), FeatureImages(20, seed=2)
+    config = TrainingConfig(random_state=11, batch_size=8)
+
+    def loader(dataset):
+        return DataLoader(dataset, batch_size=config.batch_size, shuffle=False)
+
+    # As `train.fit_forest_ensemble` does: every forest extracts the features itself.
+    seeds = member_seeds(config.random_state, "forest")
+    forests = [
+        RandomForestModule(2, extractor, random_state=seed, bootstrap_development=True)
+        .fit(loader(fitting))
+        .calibrate(loader(tuning))
+        for seed in seeds
+    ]
+    probe = FrozenFeatureProbe(2, extractor).fit(loader(fitting))
+
+    shared_forests, shared_probe, shared_seeds = fit_low_cost_models(
+        config,
+        2,
+        extractor(tuning.images),
+        tuning.labels.numpy(),
+        extractor(fitting.images),
+        fitting.labels.numpy(),
+    )
+
+    positions = torch.arange(len(tuning))
+    assert shared_seeds == seeds
+    for forest, shared in zip(forests, shared_forests):
+        assert shared.temperature == forest.temperature
+        torch.testing.assert_close(shared(positions), forest(tuning.images), rtol=0, atol=0)
+    torch.testing.assert_close(shared_probe(positions), probe(tuning.images), rtol=0, atol=0)
+
+
+def test_diagnostics_from_cached_outputs_equal_those_from_the_models():
+    from active_testing_benchmark.active_testing.diagnostics import surrogate_diagnostics
+    from active_testing_benchmark.active_testing.prediction_cache import CachedOutputs
+    from active_testing_benchmark.active_testing.surrogate import MeanProbabilityEnsemble
+    from active_testing_benchmark.experiments.tuning_diagnostics import (
+        IndexDataset,
+        predict_outputs,
+    )
+
+    torch.manual_seed(0)
+    tuning = FeatureImages(30, seed=3)
+    model, members = nn.Linear(4, 2), (nn.Linear(4, 2), nn.Linear(4, 2))
+    direct = surrogate_diagnostics(
+        model, members, MeanProbabilityEnsemble(members), tuning, "cpu", 8
+    )
+
+    outputs = predict_outputs(
+        {"model": model, "member_0": members[0], "member_1": members[1]}, tuning, "cpu", 8
+    )
+    cached_members = (CachedOutputs(outputs["member_0"]), CachedOutputs(outputs["member_1"]))
+    cached = surrogate_diagnostics(
+        CachedOutputs(outputs["model"]),
+        cached_members,
+        MeanProbabilityEnsemble(cached_members),
+        IndexDataset(np.arange(len(tuning)), tuning.labels.numpy()),
+        "cpu",
+        8,
+    )
+
+    assert cached == direct
+    assert {"ppat_variance_gain", "ppat_no_proxy_variance_gain"} <= set(cached)
+
+
+def test_reproduction_check_compares_stored_diagnostics_and_skips_new_ones():
+    from active_testing_benchmark.experiments.tuning_diagnostics import compare_with_stored
+
+    comparison = compare_with_stored(
+        {"kossen_variance_gain": 1.25, "proxy_auc": 0.8, "xwed_spearman": None, "new": 2.0},
+        {"kossen_variance_gain": 1.25 * (1 + 1e-9), "proxy_auc": 0.81, "xwed_spearman": None},
+    ).set_index("diagnostic")
+
+    assert comparison.loc["kossen_variance_gain", "reproduced"]
+    assert not comparison.loc["proxy_auc", "reproduced"]
+    # A diagnostic that is undefined for the setting is stored as missing, and agrees.
+    assert comparison.loc["xwed_spearman", "reproduced"]
+    # A diagnostic the run did not record has nothing to be compared with.
+    assert pd.isna(comparison.loc["new", "stored"]) and pd.isna(comparison.loc["new", "reproduced"])
+    assert comparison.loc["new", "recomputed"] == 2.0
+
