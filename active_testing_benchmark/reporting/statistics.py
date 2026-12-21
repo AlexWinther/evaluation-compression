@@ -630,15 +630,24 @@ def oracle_diagnostic_correlations(quality: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+# The predicted variance ratio of each method that has one. Both are the variance of one draw
+# from the method's first proposal over that of one uniform draw, so they share a scale
+# (`active_testing.diagnostics.variance_gain` and `ppat_variance_gain`).
+PREDICTED_VARIANCE_RATIOS = {
+    "KossenActiveTesting": "kossen_predicted_variance_ratio",
+    "PredictionPoweredActiveTesting": "ppat_predicted_variance_ratio",
+}
+
+
 def predicted_variance_ratio_accuracy(quality: pd.DataFrame) -> pd.DataFrame:
-    """How far Kossen's measured MSE ratio lies from its predicted variance ratio, per setting.
+    """How far a method's measured MSE ratio lies from its predicted variance ratio, per setting.
 
     `quality` is the surrogate-quality table, as in `oracle_diagnostic_correlations`. The
-    predicted variance ratio is a direct prediction of Kossen's MSE ratio, so the two can be
-    compared without a fit. A correlation only says whether the prediction orders the settings
-    correctly, while `measured_over_predicted` also says whether its level is right. Below one
-    the prediction was too pessimistic, above one too optimistic. The proxy correlation of
-    PPAT predicts no ratio, so PPAT has no such comparison.
+    predicted variance ratio of a method (`PREDICTED_VARIANCE_RATIOS`) is a direct prediction
+    of its MSE ratio, so the two can be compared without a fit. A correlation only says
+    whether the prediction orders the settings correctly, while `measured_over_predicted`
+    also says whether its level is right. Below one the prediction was too pessimistic, above
+    one too optimistic.
 
     The comparison is made per setting and not per model seed, because most of the spread
     between the seeds of a real setting is repetition noise, which no diagnostic can predict.
@@ -646,23 +655,36 @@ def predicted_variance_ratio_accuracy(quality: pd.DataFrame) -> pd.DataFrame:
     ran it (`seed_set.mean_surrogate_diagnostics`), so their quotient is the geometric mean of
     the per-seed quotients.
 
-    Returns one row per setting, oracle and real, in order of the prediction, with `RUN_KEYS`,
-    `surrogate_tier` (missing for oracle settings), `predicted_variance_ratio`,
-    `measured_mse_ratio`, `measured_over_predicted` and `measured_minus_predicted`. Empty when
-    the runs did not record the diagnostic.
+    Returns one row per method and setting, oracle and real, by method and then in order of
+    the prediction, with `method`, `RUN_KEYS`, `surrogate_tier` (missing for oracle settings),
+    `predicted_variance_ratio`, `measured_mse_ratio`, `lo` and `hi` (the interval of the
+    measured ratio, when `quality` has it), `measured_over_predicted`,
+    `measured_minus_predicted` and `predicted_in_interval` (whether the prediction lies in
+    that interval, in which case the repetitions cannot tell it from a correct one). A method
+    whose diagnostic the runs did not record has no rows.
     """
-    method = "KossenActiveTesting"
-    diagnostic, _ = ORACLE_DIAGNOSTICS[method]
-    if diagnostic not in quality.columns:
+    frames = []
+    for method, diagnostic in PREDICTED_VARIANCE_RATIOS.items():
+        if diagnostic not in quality.columns:
+            continue
+        settings = quality[quality["method"] == method].dropna(
+            subset=[diagnostic, "geo_mean_ratio"]
+        )
+        interval = settings.reindex(columns=["lo", "hi"])
+        accuracy = settings[["method", *RUN_KEYS, "surrogate_tier"]].assign(
+            predicted_variance_ratio=settings[diagnostic],
+            measured_mse_ratio=settings["geo_mean_ratio"],
+            lo=interval["lo"],
+            hi=interval["hi"],
+            measured_over_predicted=settings["geo_mean_ratio"] / settings[diagnostic],
+            measured_minus_predicted=settings["geo_mean_ratio"] - settings[diagnostic],
+            predicted_in_interval=(settings[diagnostic] >= interval["lo"])
+            & (settings[diagnostic] <= interval["hi"]),
+        )
+        frames.append(accuracy.sort_values("predicted_variance_ratio"))
+    if not frames:
         return pd.DataFrame()
-    settings = quality[quality["method"] == method].dropna(subset=[diagnostic, "geo_mean_ratio"])
-    accuracy = settings[[*RUN_KEYS, "surrogate_tier"]].assign(
-        predicted_variance_ratio=settings[diagnostic],
-        measured_mse_ratio=settings["geo_mean_ratio"],
-        measured_over_predicted=settings["geo_mean_ratio"] / settings[diagnostic],
-        measured_minus_predicted=settings["geo_mean_ratio"] - settings[diagnostic],
-    )
-    return accuracy.sort_values("predicted_variance_ratio", ignore_index=True)
+    return pd.concat(frames, ignore_index=True)
 
 
 def surrogate_quality_summary(

@@ -315,6 +315,7 @@ DIAGNOSTIC_LABELS = {
     "kossen_error_auc": "Kossen score error AUC",
     "kossen_predicted_variance_ratio": "Kossen predicted variance ratio",
     "ase_relative_bias": "ASE relative bias",
+    "ppat_predicted_variance_ratio": "PPAT predicted variance ratio",
     "ppat_proxy_correlation": "PPAT proxy correlation",
     "target_predicted_variance_ratio": (
         "Model under test as own surrogate predicted variance ratio"

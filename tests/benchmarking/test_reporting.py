@@ -359,8 +359,8 @@ def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_setti
     assert (analysis / "allocation_table.tex").read_text().startswith(r"\begin{tabular}")
 
     diagnostics = pd.read_csv(analysis / "diagnostics_table.csv")
-    # Eight diagnostics in each of the four real settings, with no oracle surrogate.
-    assert len(diagnostics) == 8 * 2 * 2
+    # Nine diagnostics in each of the four real settings, with no oracle surrogate.
+    assert len(diagnostics) == 9 * 2 * 2
     ratios = diagnostics[diagnostics["diagnostic"] == "kossen_predicted_variance_ratio"]
     metadata = json.loads(next(suite_dir.glob("dr-forest-*.json")).read_text())
     expected = 1 / metadata["surrogate_diagnostics"]["kossen_variance_gain"]
@@ -809,9 +809,10 @@ def test_oracle_diagnostic_correlations_relate_each_diagnostic_to_the_log_mse_ra
     assert statistics.oracle_diagnostic_correlations(pd.DataFrame(rows[:4])).empty
 
 
-def test_predicted_variance_ratio_accuracy_compares_kossen_with_its_prediction_per_setting():
-    # A real setting whose measured ratio is 10% above the prediction, and an oracle setting
-    # whose prediction is twice too pessimistic. Only Kossen's rows are compared.
+def test_predicted_variance_ratio_accuracy_compares_each_method_with_its_prediction():
+    # A real setting whose measured Kossen ratio is 10% above the prediction, and an oracle
+    # setting whose prediction is twice too pessimistic. PPAT is compared with its own
+    # prediction in the real setting, and has none in the oracle setting.
     real = {
         "disease": "dr",
         "surrogate_kind": "forest",
@@ -820,7 +821,10 @@ def test_predicted_variance_ratio_accuracy_compares_kossen_with_its_prediction_p
         "surrogate_tier": "cheap",
         "method": "KossenActiveTesting",
         "geo_mean_ratio": 1.1,
+        "lo": 0.9,
+        "hi": 1.3,
         "kossen_predicted_variance_ratio": 1.0,
+        "ppat_predicted_variance_ratio": 0.8,
     }
     oracle = {
         **real,
@@ -828,19 +832,36 @@ def test_predicted_variance_ratio_accuracy_compares_kossen_with_its_prediction_p
         "proxy_kind": "oracle",
         "surrogate_tier": np.nan,
         "geo_mean_ratio": 0.1,
+        "lo": 0.05,
+        "hi": 0.15,
         "kossen_predicted_variance_ratio": 0.2,
+        "ppat_predicted_variance_ratio": np.nan,
     }
-    ppat = {**real, "method": "PredictionPoweredActiveTesting", "geo_mean_ratio": 0.5}
+    ppat = {**real, "method": "PredictionPoweredActiveTesting", "geo_mean_ratio": 0.6}
+    ppat |= {"lo": 0.5, "hi": 0.7}
     quality = pd.DataFrame([real, ppat, oracle])
 
     accuracy = statistics.predicted_variance_ratio_accuracy(quality)
 
-    # Ordered by the prediction, so the oracle setting comes first.
-    assert accuracy["surrogate_kind"].tolist() == ["oracle", "forest"]
-    assert accuracy["measured_over_predicted"].tolist() == pytest.approx([0.5, 1.1])
-    assert accuracy["measured_minus_predicted"].tolist() == pytest.approx([-0.1, 0.1])
-    # Runs that did not record the diagnostic have nothing to compare.
-    without = quality.drop(columns="kossen_predicted_variance_ratio")
+    # Kossen first, ordered by the prediction, so its oracle setting comes first.
+    kossen = accuracy[accuracy["method"] == "KossenActiveTesting"]
+    assert accuracy["method"].tolist()[:2] == ["KossenActiveTesting"] * 2
+    assert kossen["surrogate_kind"].tolist() == ["oracle", "forest"]
+    assert kossen["measured_over_predicted"].tolist() == pytest.approx([0.5, 1.1])
+    assert kossen["measured_minus_predicted"].tolist() == pytest.approx([-0.1, 0.1])
+    # The oracle prediction of 0.2 lies outside the interval of the measured ratio.
+    assert kossen["predicted_in_interval"].tolist() == [False, True]
+    # PPAT is compared with its own predicted variance ratio, not with Kossen's.
+    ppat_rows = accuracy[accuracy["method"] == "PredictionPoweredActiveTesting"]
+    assert ppat_rows["predicted_variance_ratio"].tolist() == [0.8]
+    assert ppat_rows["measured_over_predicted"].tolist() == pytest.approx([0.75])
+    assert ppat_rows["predicted_in_interval"].tolist() == [False]
+    # A method whose diagnostic the runs did not record has nothing to compare.
+    only_kossen = quality.drop(columns="ppat_predicted_variance_ratio")
+    assert set(statistics.predicted_variance_ratio_accuracy(only_kossen)["method"]) == {
+        "KossenActiveTesting"
+    }
+    without = only_kossen.drop(columns="kossen_predicted_variance_ratio")
     assert statistics.predicted_variance_ratio_accuracy(without).empty
 
 
@@ -1349,6 +1370,7 @@ def test_diagnostics_table_shows_the_four_real_settings_with_predicted_variance_
         "confidence_oracle_variance_gain": 1.25,
         "ase_relative_bias": 0.2,
         "ppat_proxy_correlation": 0.13,
+        "ppat_variance_gain": 1.25,
         "surrogate_nll": 0.3,
     }
     diagnostics = pd.DataFrame(
@@ -1366,8 +1388,8 @@ def test_diagnostics_table_shows_the_four_real_settings_with_predicted_variance_
     frame = tables.diagnostics_table_csv(diagnostics)
     latex = tables.diagnostics_table_latex(frame)
 
-    # Eight diagnostics in each of the four real settings.
-    assert len(frame) == 8 * 4
+    # Nine diagnostics in each of the four real settings.
+    assert len(frame) == 9 * 4
     assert set(frame["surrogate_tier"]) == {"cheap", "expensive"}
     values = frame.set_index(["disease", "surrogate_tier", "diagnostic"])["value"]
     # Every variance gain is shown as its inverse: 0.9 becomes 1.11 and 58 becomes 0.017.
@@ -1378,12 +1400,14 @@ def test_diagnostics_table_shows_the_four_real_settings_with_predicted_variance_
     rows = {line.split(" & ")[0]: line for line in latex.splitlines() if " & " in line}
     assert rows["Kossen predicted variance ratio"].endswith(" & ".join(["1.11"] * 4) + r" \\")
     assert rows["Perfect oracle predicted variance ratio"].count("0.017") == 4
+    # PPAT has its own predicted variance ratio, on the same scale as Kossen's.
+    assert rows["PPAT predicted variance ratio"].endswith(" & ".join(["0.80"] * 4) + r" \\")
     assert rows["ASE relative bias"].count(r"+20\%") == 4
     assert rows["Kossen score Spearman correlation"].count("$-$0.08") == 4
     # Glaucoma with the forest has no error AUC, shown as a dash.
     assert rows["Kossen score error AUC"].endswith(r"0.78 & 0.83 & -- & 0.65 \\")
     diagnostic_rows = [line for line in latex.splitlines() if line.endswith(r"\\")][2:]
-    assert len(diagnostic_rows) == 8
+    assert len(diagnostic_rows) == 9
 
 
 ASE_BUDGETS = (0.1, 0.2, 0.3, 0.4)

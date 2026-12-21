@@ -523,9 +523,10 @@ def write_predicted_variance_ratio_accuracy(
 ) -> list[Path]:
     """Write `PREDICTION_ACCURACY_FILENAME` from the surrogate-quality table.
 
-    The table compares Kossen's measured MSE ratio with its predicted variance ratio in every
-    oracle and real setting (`statistics.predicted_variance_ratio_accuracy`). Nothing is
-    written when the runs did not record the diagnostic.
+    The table compares the measured MSE ratio of Kossen and of PPAT with the method's
+    predicted variance ratio in every oracle and real setting
+    (`statistics.predicted_variance_ratio_accuracy`). Nothing is written when the runs did
+    not record the diagnostic of either method.
     """
     accuracy = statistics.predicted_variance_ratio_accuracy(quality)
     if accuracy.empty:
