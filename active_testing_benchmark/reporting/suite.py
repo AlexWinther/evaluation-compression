@@ -413,14 +413,50 @@ def surrogate_quality_errors(suite: ExperimentSuite) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+# The diagnostics that `experiments.tuning_diagnostics` recomputed on the tuning split after
+# the suite ran, next to its runs, and the columns that identify a benchmark run in it.
+TUNING_DIAGNOSTICS_FILENAME = "tuning_diagnostics.csv"
+SETTING_COLUMNS = ["disease", "surrogate_kind", "proxy_kind", "oracle_noise"]
+
+
+def tuning_diagnostics_path(suite_dir: Path) -> Path:
+    """Where the recomputed tuning-split diagnostics live in the suite `suite_dir`."""
+    return Path(suite_dir) / TUNING_DIAGNOSTICS_FILENAME
+
+
+def tuning_outputs_path(suite_dir: Path, disease: str) -> Path:
+    """Where the per-image tuning outputs of `disease` live in the suite `suite_dir`."""
+    return Path(suite_dir) / f"tuning_outputs_{disease}.csv"
+
+
+def recomputed_diagnostics(suite_dir: Path) -> pd.DataFrame:
+    """The recomputed diagnostics of a suite, one row per run and one column per diagnostic.
+
+    Reads `tuning_diagnostics_path`, which holds one row per run and diagnostic with the
+    value `recomputed` on the tuning split (see `experiments.tuning_diagnostics`). Empty,
+    with only the `SETTING_COLUMNS`, when the suite has no such file.
+    """
+    path = tuning_diagnostics_path(suite_dir)
+    if not path.exists():
+        return pd.DataFrame(columns=SETTING_COLUMNS)
+    long = pd.read_csv(path, float_precision="round_trip")
+    wide = long.pivot(index=SETTING_COLUMNS, columns="diagnostic", values="recomputed")
+    return wide.rename_axis(columns=None).reset_index()
+
+
 def surrogate_diagnostics(suite: ExperimentSuite) -> pd.DataFrame:
     """The surrogate diagnostics of every benchmark run, one row per run.
 
-    The columns are the setting (`disease`, `surrogate_kind`, `proxy_kind`, `oracle_noise`)
-    and every diagnostic recorded under `surrogate_diagnostics` in the run's metadata. A
-    diagnostic that a run did not record is missing (NaN).
+    The columns are the setting (`SETTING_COLUMNS`) and every diagnostic recorded under
+    `surrogate_diagnostics` in the run's metadata. A diagnostic that a run did not record is
+    missing (NaN).
+
+    A diagnostic that was added to the benchmark after the suite ran is not in the metadata.
+    When the suite holds recomputed diagnostics (`recomputed_diagnostics`), every value a
+    run did not record is taken from there. A recorded value is never replaced: the
+    experiment that writes the file has already checked that it reproduces each of them.
     """
-    return pd.DataFrame(
+    recorded = pd.DataFrame(
         [
             {
                 "disease": run.setting.disease,
@@ -432,6 +468,15 @@ def surrogate_diagnostics(suite: ExperimentSuite) -> pd.DataFrame:
             for run in suite.runs
         ]
     )
+    recomputed = recomputed_diagnostics(suite.directory)
+    if recomputed.empty:
+        return recorded
+    added = recorded[SETTING_COLUMNS].merge(recomputed, on=SETTING_COLUMNS, how="left")
+    added.index = recorded.index
+    # `combine_first` keeps every recorded value and fills only what the run did not record.
+    filled = recorded.combine_first(added)
+    new_columns = [column for column in added.columns if column not in recorded.columns]
+    return filled[[*recorded.columns, *new_columns]]
 
 
 def subgroup_curves(suite: ExperimentSuite, attributes: tuple[str, ...]) -> pd.DataFrame:

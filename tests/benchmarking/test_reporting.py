@@ -865,6 +865,36 @@ def test_predicted_variance_ratio_accuracy_compares_each_method_with_its_predict
     assert statistics.predicted_variance_ratio_accuracy(without).empty
 
 
+def test_surrogate_diagnostics_fill_unrecorded_values_from_the_recomputed_file(suite_dir):
+    from active_testing_benchmark.reporting.suite import (
+        load_suite,
+        recomputed_diagnostics,
+        surrogate_diagnostics,
+        tuning_diagnostics_path,
+    )
+
+    with pytest.warns(LegacySuiteWarning):
+        suite = load_suite(suite_dir)
+    recorded = surrogate_diagnostics(suite)
+    assert "ppat_variance_gain" not in recorded.columns
+    assert recomputed_diagnostics(suite_dir).empty
+
+    # The recomputed file holds a new diagnostic for every run, and for one run a value of a
+    # recorded diagnostic that differs from the recorded one.
+    rows = [
+        {**recorded.loc[index, statistics.RUN_KEYS], "diagnostic": name, "recomputed": value}
+        for index in recorded.index
+        for name, value in (("ppat_variance_gain", 1.0 + index), ("kossen_variance_gain", 99.0))
+    ]
+    pd.DataFrame(rows).assign(stored=np.nan).to_csv(tuning_diagnostics_path(suite_dir), index=False)
+
+    filled = surrogate_diagnostics(suite)
+
+    # The new diagnostic is added per run, and no recorded value is replaced.
+    assert filled["ppat_variance_gain"].tolist() == [1.0 + index for index in recorded.index]
+    pd.testing.assert_frame_equal(filled[recorded.columns], recorded)
+
+
 def test_subgroup_ratio_summary_keeps_a_left_out_group_as_a_row_without_estimates():
     curves = subgroup_curves(kossen_scale=0.5)
     summary = statistics.subgroup_ratio_summary(curves, "KossenActiveTesting", n_boot=50, seed=0)
