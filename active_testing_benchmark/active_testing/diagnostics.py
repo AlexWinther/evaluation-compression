@@ -19,20 +19,64 @@ from torch.utils.data import DataLoader, Dataset
 from active_testing_benchmark.active_testing.surrogate import OracleModel
 
 
-def variance_gain(scores: np.ndarray, losses: np.ndarray, exploration: float = 0.2) -> float:
+def variance_gain(
+    scores: np.ndarray,
+    losses: np.ndarray,
+    exploration: float = 0.2,
+    values: np.ndarray | None = None,
+) -> float:
     """Return Var(uniform) / Var(importance sampling) for one draw from the proposal.
 
     The proposal is proportional to `scores`, mixed with uniform sampling as in
     `KossenActiveTesting`. Values above 1 mean the proposal needs fewer labels than
     uniform sampling for the same variance. Proposal q gives the one-draw estimate
     loss_i / (N q_i), whose variance is sum_i q_i (loss_i / (N q_i) - risk)^2.
+
+    `values` are what the estimator averages, when that is not the losses themselves.
+    PPAT averages proxy-corrected losses (see `ppat_variance_gain`), whose mean is still
+    the risk. The uniform variance is always that of the losses, so the gains of
+    different estimators share one scale.
     """
     N = len(losses)
     risk = losses.mean()
+    values = losses if values is None else values
     q = (1 - exploration) * scores / scores.sum() + exploration / N
-    importance_variance = np.sum(q * (losses / (N * q) - risk) ** 2)
+    importance_variance = np.sum(q * (values / (N * q) - values.mean()) ** 2)
     uniform_variance = np.mean((losses - risk) ** 2)
     return float(uniform_variance / importance_variance)
+
+
+def ppat_variance_gain(
+    class_losses: np.ndarray,
+    labels: np.ndarray,
+    surrogate_probabilities: np.ndarray,
+    proxy_labels: np.ndarray,
+    lambda_value: float,
+    exploration: float = 0.2,
+) -> float:
+    """Return `variance_gain` for one draw from PPAT's first proposal.
+
+    With a fixed `lambda_value`, PPAT is the LURE estimator of Kossen's active testing
+    applied to the corrected losses z_i = l_i - lambda (g_i - mean(g)), where g_i is the
+    proxy loss, the loss of item i if its label were the proxy's hard label
+    (`PredictionPoweredActiveTesting.estimate`). The proxy losses are centred, so the
+    mean of z is the risk, and one draw from a proposal q has the variance
+    sum_i q_i (z_i / (N q_i) - risk)^2. PPAT's proposal comes from the score
+    sqrt(sum_c pi_i(c) (L_i(c) - lambda (g_i - mean(g)))^2), the root of the surrogate's
+    expected squared corrected loss (`PredictionPoweredActiveTesting._scores`).
+
+    This is the counterpart of the Kossen variance gain and lies on the same scale, so
+    the two can be compared. With `lambda_value = 0` the proxy drops out of both the
+    estimate and the score, and only the form of the score differs from Kossen. It holds
+    for a fixed lambda and a fixed surrogate only. With PPAT's online lambda the score
+    and the estimate change as labels arrive.
+    """
+    rows = np.arange(len(labels))
+    losses = class_losses[rows, labels]
+    proxy_losses = class_losses[rows, proxy_labels]
+    correction = lambda_value * (proxy_losses - proxy_losses.mean())
+    scores = np.sqrt((surrogate_probabilities * (class_losses - correction[:, None]) ** 2).sum(1))
+    return variance_gain(scores, losses, exploration, values=losses - correction)
 
 
 def confidence_binned_losses(
@@ -178,8 +222,12 @@ def surrogate_diagnostics(
     dataset: Dataset,
     device: torch.device | str,
     batch_size: int = 64,
+    ppat_lambda: float = 0.5,
 ) -> dict[str, float | None]:
     """Measure, for cross-entropy, how well the auxiliary models track the model's losses.
+
+    `ppat_lambda` is the fixed lambda of PPAT in the benchmark. Its default must equal
+    `benchmark.PPAT_LAMBDA`, which a test checks.
 
     Returns:
         kossen_score_spearman: rank correlation of the surrogate-expected loss
@@ -201,6 +249,11 @@ def surrogate_diagnostics(
             family) and optimistic, not a strict upper limit. If it is near 1,
             surrogate-free proposals and recalibrations are unlikely to
             meaningfully beat uniform sampling.
+        ppat_variance_gain: `ppat_variance_gain` of PPAT's proposal and proxy-corrected
+            estimate with `ppat_lambda`. It is the counterpart of `kossen_variance_gain`
+            on the same scale.
+        ppat_no_proxy_variance_gain: the same with lambda = 0, PPAT without its proxy
+            correction. Only the form of the score then differs from Kossen.
         ase_relative_bias: relative error of the ASE estimate before any labels,
             (mean expected loss - true risk) / true risk.
         surrogate_nll: negative log-likelihood of the labels under the ensemble's
@@ -280,6 +333,8 @@ def surrogate_diagnostics(
         xwed_spearman = _finite_or_none(spearmanr(xwed_scores(members, class_losses), losses)[0])
 
     risk = losses.mean()
+    proxy_probabilities = probabilities(proxy)
+    proxy_labels = proxy_probabilities.argmax(axis=1)
     return {
         "kossen_score_spearman": _finite_or_none(spearmanr(expected_losses, losses)[0]),
         "kossen_error_auc": error_auc,
@@ -287,6 +342,12 @@ def surrogate_diagnostics(
         "oracle_variance_gain": variance_gain(losses, losses),
         "target_variance_gain": variance_gain(target_expected_losses, losses),
         "confidence_oracle_variance_gain": variance_gain(confidence_losses, losses),
+        "ppat_variance_gain": ppat_variance_gain(
+            class_losses, labels, surrogate_probabilities, proxy_labels, ppat_lambda
+        ),
+        "ppat_no_proxy_variance_gain": ppat_variance_gain(
+            class_losses, labels, surrogate_probabilities, proxy_labels, 0.0
+        ),
         "ase_relative_bias": float((expected_losses.mean() - risk) / risk),
         "surrogate_nll": float(
             -np.log(np.maximum(surrogate_probabilities[rows, labels], 1e-300)).mean()
@@ -299,5 +360,5 @@ def surrogate_diagnostics(
         ),
         "member_disagreement": member_disagreement,
         "xwed_spearman": xwed_spearman,
-        **proxy_diagnostics(class_losses, labels, probabilities(proxy)),
+        **proxy_diagnostics(class_losses, labels, proxy_probabilities),
     }

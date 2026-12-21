@@ -1,3 +1,5 @@
+import inspect
+
 import numpy as np
 import pytest
 import torch
@@ -9,6 +11,7 @@ from active_testing_benchmark.active_testing import (
 )
 from active_testing_benchmark.active_testing.diagnostics import (
     confidence_binned_losses,
+    ppat_variance_gain,
     proxy_diagnostics,
     surrogate_diagnostics,
     variance_gain,
@@ -21,6 +24,7 @@ from active_testing_benchmark.active_testing.surrogate import (
     SpatialTextureFeatures,
     update_random_forest_surrogates,
 )
+from active_testing_benchmark.benchmark import PPAT_LAMBDA
 from active_testing_benchmark.modeling import models
 
 
@@ -158,6 +162,61 @@ def hypothetical_losses(positive_probabilities: list[float]) -> np.ndarray:
     return -np.log(np.column_stack([1 - p, p]))
 
 
+def test_ppat_variance_gain_without_the_proxy_differs_from_kossen_only_in_the_score():
+    class_losses = hypothetical_losses([0.9, 0.2, 0.6, 0.05, 0.7, 0.4])
+    labels = np.array([1, 1, 0, 1, 0, 0])
+    losses = class_losses[np.arange(6), labels]
+    surrogate = np.array([[0.2, 0.8], [0.6, 0.4], [0.7, 0.3], [0.5, 0.5], [0.9, 0.1], [0.3, 0.7]])
+    proxy_labels = surrogate.argmax(axis=1)
+
+    without_proxy = ppat_variance_gain(class_losses, labels, surrogate, proxy_labels, 0.0)
+
+    # With lambda = 0 the estimate is LURE on the true losses under the RMS score.
+    rms_scores = np.sqrt((surrogate * class_losses**2).sum(axis=1))
+    assert without_proxy == pytest.approx(variance_gain(rms_scores, losses))
+    # A surrogate that knows the labels makes the RMS score the true loss, as for Kossen.
+    perfect = np.eye(2)[labels]
+    assert ppat_variance_gain(class_losses, labels, perfect, labels, 0.0) == pytest.approx(
+        variance_gain(losses, losses)
+    )
+
+
+def test_ppat_variance_gain_is_the_variance_of_one_draw_of_the_corrected_loss():
+    class_losses = hypothetical_losses([0.9, 0.2, 0.6, 0.05, 0.7, 0.4])
+    labels = np.array([1, 1, 0, 1, 0, 0])
+    losses = class_losses[np.arange(6), labels]
+    surrogate = np.array([[0.2, 0.8], [0.6, 0.4], [0.7, 0.3], [0.5, 0.5], [0.9, 0.1], [0.3, 0.7]])
+    proxy_labels = np.array([1, 0, 0, 1, 0, 1])
+    lambda_value, exploration = 0.5, 0.2
+
+    gain = ppat_variance_gain(
+        class_losses, labels, surrogate, proxy_labels, lambda_value, exploration
+    )
+
+    # The estimate of each possible draw, as PredictionPoweredActiveTesting computes it.
+    proxy_losses = class_losses[np.arange(6), proxy_labels]
+    centred = proxy_losses - proxy_losses.mean()
+    scores = np.sqrt((surrogate * (class_losses - lambda_value * centred[:, None]) ** 2).sum(1))
+    proposal = (1 - exploration) * scores / scores.sum() + exploration / 6
+    estimates = (losses - lambda_value * centred) / (6 * proposal)
+    # The correction is centred, so the draw is unbiased for the risk.
+    assert np.sum(proposal * estimates) == pytest.approx(losses.mean())
+    one_draw_variance = np.sum(proposal * (estimates - losses.mean()) ** 2)
+    assert gain == pytest.approx(losses.var() / one_draw_variance)
+
+
+def test_a_perfect_proxy_and_surrogate_give_ppat_a_larger_gain_than_kossen():
+    class_losses = hypothetical_losses([0.9, 0.2, 0.6, 0.05, 0.7, 0.4])
+    labels = np.array([1, 1, 0, 1, 0, 0])
+    losses = class_losses[np.arange(6), labels]
+    perfect = np.eye(2)[labels]
+
+    # The corrected loss l - (l - risk) / 2 varies half as much as the loss.
+    with_proxy = ppat_variance_gain(class_losses, labels, perfect, labels, 0.5)
+
+    assert with_proxy > variance_gain(losses, losses)
+
+
 def test_confidence_binning_cannot_separate_errors_at_the_same_confidence():
     # Four items predicted class 1 with 0.9 confidence, one of them wrongly.
     class_losses = hypothetical_losses([0.9, 0.9, 0.9, 0.9])
@@ -218,6 +277,10 @@ def test_surrogate_diagnostics_separate_informative_and_uninformative_surrogates
     uninformative = surrogate_diagnostics(model, (constant,), constant, dataset, "cpu", 3)
 
     assert informative["kossen_variance_gain"] > uninformative["kossen_variance_gain"]
+    assert informative["ppat_variance_gain"] > uninformative["ppat_variance_gain"]
+    assert informative["ppat_no_proxy_variance_gain"] == pytest.approx(
+        informative["kossen_variance_gain"], rel=1e-3
+    )
     # A surrogate that predicts the wrong label scores the model's correct images highest.
     inverted = surrogate_diagnostics(model, (Inverted(),), Scaled(), dataset, "cpu", 3)
     assert informative["kossen_error_auc"] == pytest.approx(1.0)
@@ -243,7 +306,9 @@ def test_constant_class_surrogate_scores_the_loss_of_its_class():
     # The model is sure of class 0 for the first two items and of class 1 for the rest.
     logits = torch.tensor([[5.0, -5.0], [5.0, -5.0], [-5.0, 5.0], [-5.0, 5.0]])
     expected_losses = (probabilities * -logits.log_softmax(dim=1)).sum(dim=1)
-    torch.testing.assert_close(expected_losses, -logits.log_softmax(dim=1)[:, 1], atol=1e-5, rtol=0)
+    torch.testing.assert_close(
+        expected_losses, -logits.log_softmax(dim=1)[:, 1], atol=1e-5, rtol=0
+    )
     assert expected_losses[0] > expected_losses[2]
 
 
@@ -475,4 +540,10 @@ def test_surrogate_diagnostics_reach_the_ceiling_with_an_oracle_and_fall_with_no
     model_only = diagnostics("model_noisy_oracle", 1.0)
     assert model_only["kossen_variance_gain"] == pytest.approx(
         model_only["target_variance_gain"], rel=1e-4
+    )
+
+
+def test_surrogate_diagnostics_default_to_the_lambda_of_the_benchmark():
+    assert inspect.signature(surrogate_diagnostics).parameters["ppat_lambda"].default == (
+        PPAT_LAMBDA
     )
