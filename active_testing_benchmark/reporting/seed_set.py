@@ -227,6 +227,8 @@ class DiagnosticPanel:
     is acquired, so a relation with the measured MSE ratio means it can tell in advance
     whether the method will help. With `log_x` the diagnostic is itself a ratio and is
     fitted and drawn on a log scale. With `identity_line` it predicts the MSE ratio itself.
+    Panels with `shared_axes` are drawn with the same limits on both axes, so that methods
+    whose diagnostics lie on one scale can be compared across panels.
     """
 
     method: str
@@ -234,6 +236,7 @@ class DiagnosticPanel:
     axis_label: str
     log_x: bool = False
     identity_line: bool = False
+    shared_axes: bool = False
 
 
 DIAGNOSTIC_PANELS = (
@@ -243,11 +246,17 @@ DIAGNOSTIC_PANELS = (
         axis_label="Predicted variance ratio\n(tuning split)",
         log_x=True,
         identity_line=True,
+        shared_axes=True,
     ),
+    # PPAT has a predicted variance ratio on the scale of Kossen's (see GLOSSARY.md), so the
+    # two panels share their axes. Its proxy correlation stays in the diagnostics table.
     DiagnosticPanel(
         method="PredictionPoweredActiveTesting",
-        diagnostic="ppat_proxy_correlation",
-        axis_label="Correlation of proxy loss\nand true loss (tuning split)",
+        diagnostic="ppat_predicted_variance_ratio",
+        axis_label="Predicted variance ratio\n(tuning split)",
+        log_x=True,
+        identity_line=True,
+        shared_axes=True,
     ),
     DiagnosticPanel(
         method="ActiveSurrogateEstimator",

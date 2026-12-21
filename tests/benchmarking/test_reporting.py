@@ -2539,6 +2539,51 @@ def test_diagnostic_fits_recover_the_line_of_each_disease_and_resample_whole_mod
     assert glaucoma_band["value"].iloc[[0, -1]].to_numpy() == pytest.approx([0.5, 0.7])
 
 
+def test_diagnostics_scatter_gives_panels_with_shared_axes_the_same_limits():
+    # Kossen's points lie at higher predicted and measured ratios than PPAT's, and ASE has
+    # a diagnostic on another scale.
+    def method_points(method, values, ratios):
+        return pd.DataFrame(
+            {
+                "method": method,
+                "disease": np.repeat(["dr", "glaucoma"], 4),
+                "surrogate_tier": np.tile(["cheap", "expensive"], 4),
+                statistics.MODEL_SEED: np.tile(np.repeat(np.arange(2), 2), 2),
+                "value": values,
+                "geo_mean_ratio": ratios,
+                "lo": ratios * 0.9,
+                "hi": ratios * 1.1,
+            }
+        )
+
+    points = pd.concat(
+        [
+            method_points(
+                "KossenActiveTesting", np.linspace(0.9, 1.3, 8), np.linspace(0.95, 1.4, 8)
+            ),
+            method_points(
+                "PredictionPoweredActiveTesting", np.linspace(0.7, 1.0, 8), np.linspace(0.6, 1.0, 8)
+            ),
+            method_points(
+                "ActiveSurrogateEstimator", np.linspace(0.1, 0.4, 8), np.linspace(2.0, 30.0, 8)
+            ),
+        ],
+        ignore_index=True,
+    )
+    panels = seed_set.DIAGNOSTIC_PANELS
+    fits, bands = seed_set.diagnostic_fits(points, n_boot=20, seed=0, panels=panels)
+
+    figure = figures.diagnostics_scatter_plot(points, fits, bands, panels)
+
+    kossen_axes, ppat_axes, ase_axes = figure.axes
+    assert kossen_axes.get_xlim() == ppat_axes.get_xlim()
+    assert kossen_axes.get_ylim() == ppat_axes.get_ylim()
+    # The shared limits cover the points of both methods.
+    assert kossen_axes.get_xlim()[0] < 0.7 and kossen_axes.get_xlim()[1] > 1.3
+    assert kossen_axes.get_ylim()[0] < 0.54 and kossen_axes.get_ylim()[1] > 1.54
+    assert ase_axes.get_ylim() != kossen_axes.get_ylim()
+
+
 def model_losses(losses):
     """A per-image loss table of one model with the given losses, all of label 1."""
     table = synthetic_per_image_losses(correct_losses=[], error_losses=losses)

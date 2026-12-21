@@ -693,7 +693,7 @@ def write_surrogate_quality(directory: Path, quality: pd.DataFrame) -> list[Path
 IDENTITY_LINE_STYLE = "--"
 IDENTITY_LABEL = "MSE ratio = predicted variance ratio"
 # Candidate ticks of a logarithmic diagnostic axis in the diagnostics scatter.
-DIAGNOSTIC_LOG_TICKS = (0.8, 0.9, 1, 1.1, 1.2)
+DIAGNOSTIC_LOG_TICKS = (0.8, 0.9, 1, 1.1, 1.2, 1.3)
 
 
 def _decade_ticks(axis, lower: float, upper: float) -> None:
@@ -728,9 +728,12 @@ def diagnostics_scatter_plot(
     its 95% bootstrap interval over model seeds. The interval carries the uncertainty of the
     fit, so the band of the line in `bands` is not drawn, which keeps the panel readable. A
     panel with an identity line marks with dashes where the measured ratio equals the
-    predicted one.
+    predicted one. Panels with `shared_axes` get the limits of their points taken together
+    on both axes, and only the first of them labels its y-axis ticks.
     """
     diseases = present_diseases(points)
+    shared_methods = [panel.method for panel in panels if panel.shared_axes]
+    in_shared_panels = points[points["method"].isin(shared_methods)]
     with figure_style():
         figure = Figure(figsize=figsize)
         axes = figure.subplots(1, len(panels), squeeze=False)[0]
@@ -742,16 +745,21 @@ def diagnostics_scatter_plot(
                     (1, 1), (1.1, 1.1), color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8,
                     zorder=1,
                 )  # fmt: skip
-            x_lower, x_upper = in_panel["value"].min(), in_panel["value"].max()
+            # The points that set the limits of the panel, and the range of its own points.
+            in_limits = in_shared_panels if panel.shared_axes else in_panel
+            x_lower, x_upper = in_limits["value"].min(), in_limits["value"].max()
+            fit_lower, fit_upper = in_panel["value"].min(), in_panel["value"].max()
             if panel.log_x:
                 x_lower, x_upper = x_lower / 1.03, x_upper * 1.03
+                fit_lower, fit_upper = fit_lower / 1.03, fit_upper * 1.03
             panel_fits = fits[fits["method"] == panel.method].set_index("disease")
             for row, disease in enumerate(d for d in diseases if d in panel_fits.index):
                 color = DISEASE_COLORS[disease]
                 fit = panel_fits.loc[disease]
                 band = bands[(bands["method"] == panel.method) & (bands["disease"] == disease)]
-                # The fitted line over the whole panel, dotted where it leaves the points.
-                extent = np.array([x_lower, x_upper])
+                # The fitted line a little beyond the panel's own points, dotted where it
+                # leaves the points of its disease.
+                extent = np.array([fit_lower, fit_upper])
                 fitted_extent = np.log(extent) if panel.log_x else extent
                 ax.plot(
                     extent, np.exp(fit["slope"] * fitted_extent + fit["intercept"]),
@@ -774,7 +782,7 @@ def diagnostics_scatter_plot(
                     alpha=0.9, zorder=3,
                 )  # fmt: skip
             ax.set_yscale("log")
-            lower, upper = in_panel["lo"].min(), in_panel["hi"].max()
+            lower, upper = in_limits["lo"].min(), in_limits["hi"].max()
             # Room above the points for one correlation per disease.
             ax.set_ylim(lower / 1.05, upper * (upper / lower) ** 0.2)
             if upper / lower > 20:
@@ -789,6 +797,8 @@ def diagnostics_scatter_plot(
             ax.set_title(METHOD_LABELS[panel.method], loc="left")
             ax.set_xlabel(panel.axis_label)
             ax.tick_params(length=2)
+            if panel.shared_axes and panel.method != shared_methods[0]:
+                ax.tick_params(labelleft=False)
             sns.despine(ax=ax)
         axes[0].set_ylabel("MSE relative to uniform sampling")
         marker = {"ls": "", "color": NEUTRAL_COLOR}
