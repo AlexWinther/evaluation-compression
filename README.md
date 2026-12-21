@@ -615,6 +615,9 @@ combined over the model seeds:
   diseases are fitted separately because their MSE ratios lie at different
   levels. The dotted part of a line extends the fit beyond the points of its
   disease.
+  Kossen and PPAT are both plotted against their predicted variance ratio, on
+  shared axes, with a dashed line where the measured ratio equals the predicted
+  one. ASE is plotted against the relative bias of its surrogate.
   `diagnostics_fit.csv` holds the slopes and correlations.
 - The loss distribution draws the concentration curve of every model and of the
   per-image loss averaged over the models, and counts in how many models each
