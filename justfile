@@ -30,6 +30,46 @@ format:
 test *args:
     uv run pytest "$@"
 
+# Test each unpushed commit on its own, in an export of its files (the pre-push hook runs this)
+test-commits tip="HEAD":
+    #!/usr/bin/env bash
+    # An export holds only committed files, so changes in the working tree do not count. Each
+    # commit runs with the packages that are installed now, not with those of its own lock file.
+    set -euo pipefail
+    # Git sets variables such as GIT_DIR for its hooks. The tests must not see them.
+    unset $(git rev-parse --local-env-vars)
+    root="$PWD"
+    python="$root/.venv/bin/python"
+    [[ -x "$python" ]] || { echo "No environment in .venv, run: just requirements"; exit 1; }
+    passed="$(git rev-parse --path-format=absolute --git-common-dir)/test-commits-passed"
+    touch "$passed"
+    # The files that decide the result. A commit with the same files has the same result.
+    paths=(active_testing_benchmark tests pyproject.toml uv.lock)
+    export_dir="$(mktemp -d)"
+    trap 'rm -rf "$export_dir"' EXIT
+    commits="$(git rev-list --reverse "$1" --not --remotes=origin)"
+    for commit in $commits; do
+        name="$(git log -1 --format='%h %s' "$commit")"
+        files="$(git ls-tree -r "$commit" -- "${paths[@]}")"
+        key="$(git hash-object --stdin <<< "$files")"
+        if grep -qx "$key" "$passed"; then
+            echo "already passed  $name"
+            continue
+        fi
+        rm -rf "$export_dir/code" && mkdir "$export_dir/code"
+        git archive "$commit" "${paths[@]}" | tar -x -C "$export_dir/code"
+        # PYTHONPATH puts the exported package before the editable install of this checkout.
+        if (cd "$export_dir/code" && PYTHONPATH="$PWD" "$python" -m pytest tests \
+            -q -n 4 --dist worksteal -p no:cacheprovider) > "$export_dir/log" 2>&1; then
+            echo "$key" >> "$passed"
+            echo "passed          $name ($(tail -n 1 "$export_dir/log"))"
+        else
+            cat "$export_dir/log"
+            echo "FAILED          $name"
+            exit 1
+        fi
+    done
+
 # Download FairVision SLO images and metadata for one disease (default: dr)
 data disease="dr" *args: requirements
     dataset_disease="$1"; shift; uv run python -m active_testing_benchmark.dataset --disease "$dataset_disease" "$@"
