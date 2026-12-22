@@ -27,6 +27,7 @@ dependencies = [
     "pillow",
     "pip",
     "pytest",
+    "pytest-xdist>=3.9.0",
     "python-dotenv",
     "remotezip>=0.12",
     "ruff",
