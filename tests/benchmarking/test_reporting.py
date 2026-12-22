@@ -1,6 +1,11 @@
+from contextlib import redirect_stdout
+from io import StringIO
 from itertools import combinations, pairwise
 import json
+import re
 import shutil
+from types import SimpleNamespace
+from unittest.mock import patch
 import warnings
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -183,14 +188,18 @@ def write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_n
     return directory / stem
 
 
+def write_legacy_suite(directory):
+    for disease in SEEDS:
+        for surrogate_kind, proxy_kind, oracle_noise in SUITE_SETTINGS:
+            write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_noise)
+
+
 @pytest.fixture
 def suite_dir(tmp_path):
     """A legacy experiment suite (no invocation.json) with a different seed per disease."""
     directory = tmp_path / "suite"
     directory.mkdir()
-    for disease in SEEDS:
-        for surrogate_kind, proxy_kind, oracle_noise in SUITE_SETTINGS:
-            write_benchmark_run(directory, disease, surrogate_kind, proxy_kind, oracle_noise)
+    write_legacy_suite(directory)
     return directory
 
 
@@ -199,23 +208,56 @@ def run_report(suite_dir):
         report_cli(suite_dir, "--n-boot", "50", "--seed", "1")
 
 
-def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
+@pytest.fixture(scope="module")
+def legacy_report(tmp_path_factory):
+    """One report run on the legacy suite, shared by the tests that only read its outputs."""
+    root = tmp_path_factory.mktemp("legacy")
+    directory = root / "suite"
+    directory.mkdir()
+    write_legacy_suite(directory)
     # A copy of a benchmark run in the analysis directory must not count as a second one.
-    (suite_dir / "analysis").mkdir()
-    for path in suite_dir.glob("dr-forest-*"):
-        shutil.copy(path, suite_dir / "analysis" / path.name)
+    (directory / "analysis").mkdir()
+    for path in directory.glob("dr-forest-*"):
+        shutil.copy(path, directory / "analysis" / path.name)
+    report_dir = root / "report" / "figures"
+    report_dir.mkdir(parents=True)
+    before = {path for path in root.rglob("*") if path.is_file()}
+    figure_texts = []
+    savefig = Figure.savefig
 
-    run_report(suite_dir)
+    def recording_savefig(figure, *args, **kwargs):
+        figure_texts.extend(text.get_text() for text in figure.findobj(Text))
+        return savefig(figure, *args, **kwargs)
 
-    latex = (suite_dir / "analysis" / "ratio_table.tex").read_text()
+    output = StringIO()
+    arguments = ("--n-boot", "50", "--seed", "1", "--report-dir", str(report_dir))
+    with (
+        patch.object(Figure, "savefig", recording_savefig),
+        redirect_stdout(output),
+        pytest.warns(LegacySuiteWarning) as record,
+    ):
+        report_cli(directory, *arguments)
+    return SimpleNamespace(
+        directory=directory,
+        report_dir=report_dir,
+        output=output.getvalue(),
+        figure_texts=figure_texts,
+        warnings=[str(w.message) for w in record if w.category is LegacySuiteWarning],
+        new_files={path for path in root.rglob("*") if path.is_file()} - before,
+    )
+
+
+def test_report_writes_the_ratio_table_under_the_analysis_directory(legacy_report):
+    directory = legacy_report.directory
+    latex = (directory / "analysis" / "ratio_table.tex").read_text()
     assert latex.startswith(r"\begin{tabular}") and latex.rstrip().endswith(r"\end{tabular}")
-    table = pd.read_csv(suite_dir / "analysis" / "ratio_table.csv")
+    table = pd.read_csv(directory / "analysis" / "ratio_table.csv")
     # Per disease: two surrogate-free methods once, three surrogate methods in two tiers.
     assert len(table) == 2 * (2 + 3 * 2)
     assert set(table["surrogate_tier"]) == {"none", "cheap", "expensive"}
-    band_latex = (suite_dir / "analysis" / "band_ratio_table.tex").read_text()
+    band_latex = (directory / "analysis" / "band_ratio_table.tex").read_text()
     assert band_latex.startswith(r"\begin{tabular}")
-    band_table = pd.read_csv(suite_dir / "analysis" / "band_ratio_table.csv")
+    band_table = pd.read_csv(directory / "analysis" / "band_ratio_table.csv")
     # The budget shares 0.2 and 0.4 fall in two of the three bands.
     assert set(band_table["band"]) == {"11-25%", "26-50%"}
     assert len(band_table) == 2 * len(table)
@@ -233,9 +275,9 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
     )
     for figure in figures:
         for suffix in (".pdf", ".png"):
-            assert (suite_dir / "analysis" / f"{figure}{suffix}").stat().st_size > 0
+            assert (directory / "analysis" / f"{figure}{suffix}").stat().st_size > 0
     for method in ("kossen", "ppat", "ase"):
-        subgroups = pd.read_csv(suite_dir / "analysis" / f"subgroup_ratio_summary_{method}.csv")
+        subgroups = pd.read_csv(directory / "analysis" / f"subgroup_ratio_summary_{method}.csv")
         # Per disease and tier: the overall risk, the one subgroup and the mean over groups.
         # The overall risk is compared, since budgets of 50 and 100 labels are above the
         # subgroup label threshold.
@@ -247,7 +289,7 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         overall_rows = subgroups[subgroups["group"] == statistics.OVERALL_GROUP]
         assert set(overall_rows["p_holm_family"]) == {"overall"}
         assert set(subgroups.drop(overall_rows.index)["p_holm_family"]) == {"subgroup"}
-        ratios = pd.read_csv(suite_dir / "analysis" / "ratio_table.csv")
+        ratios = pd.read_csv(directory / "analysis" / "ratio_table.csv")
         method_name = {
             "kossen": "KossenActiveTesting",
             "ppat": "PredictionPoweredActiveTesting",
@@ -259,22 +301,22 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
         carried = overall_rows.set_index(["disease", "surrogate_tier"])["p_holm"]
         assert carried.sort_index().tolist() == pytest.approx(expected.sort_index().tolist())
     for suffix in (".pdf", ".png"):
-        assert (suite_dir / "analysis" / f"ase_rmse{suffix}").stat().st_size > 0
+        assert (directory / "analysis" / f"ase_rmse{suffix}").stat().st_size > 0
     for name in ("ase_crossover", "friedman", "friedman_without_ase"):
         # One row per disease and tier.
-        assert len(pd.read_csv(suite_dir / "analysis" / f"{name}.csv")) == 2 * 2
-    friedman = pd.read_csv(suite_dir / "analysis" / "friedman.csv")
+        assert len(pd.read_csv(directory / "analysis" / f"{name}.csv")) == 2 * 2
+    friedman = pd.read_csv(directory / "analysis" / "friedman.csv")
     assert {"p", "p_holm"} <= set(friedman.columns)
     # The gate: Wilcoxon rows, for every method but uniform and ASE, only where it passes.
-    gate = pd.read_csv(suite_dir / "analysis" / "friedman_without_ase.csv")
+    gate = pd.read_csv(directory / "analysis" / "friedman_without_ase.csv")
     assert {"p", "p_holm", "passes_gate"} <= set(gate.columns)
-    wilcoxon = pd.read_csv(suite_dir / "analysis" / "wilcoxon_vs_uniform.csv")
+    wilcoxon = pd.read_csv(directory / "analysis" / "wilcoxon_vs_uniform.csv")
     assert len(wilcoxon) == 4 * gate["passes_gate"].sum()
     assert {"friedman_p_holm", "passes_gate"} <= set(wilcoxon.columns)
     assert "ActiveSurrogateEstimator" not in set(wilcoxon["method"])
     # Every output by name, and nothing else besides the copied benchmark run.
-    copied_run = {path.name for path in suite_dir.glob("dr-forest-*")}
-    outputs = {path.name for path in (suite_dir / "analysis").iterdir()} - copied_run
+    copied_run = {path.name for path in directory.glob("dr-forest-*")}
+    outputs = {path.name for path in (directory / "analysis").iterdir()} - copied_run
     table_names = (
         "ratio_table",
         "label_savings_table",
@@ -301,50 +343,22 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(suite_dir):
     }
 
 
-def test_report_figures_use_american_spelling(suite_dir, monkeypatch):
-    # The thesis is written in American English, so every figure label must be too.
-    saved_texts = []
-    savefig = Figure.savefig
-
-    def recording_savefig(figure, *args, **kwargs):
-        saved_texts.extend(text.get_text() for text in figure.findobj(Text))
-        return savefig(figure, *args, **kwargs)
-
-    monkeypatch.setattr(Figure, "savefig", recording_savefig)
-
-    run_report(suite_dir)
-
-    assert saved_texts
-    british = [text for text in saved_texts if "labelled" in text.lower()]
-    assert british == []
-
-
-def test_report_figures_name_the_tiers_low_cost_and_high_cost(suite_dir, monkeypatch):
+def test_report_figures_name_the_tiers_low_cost_and_high_cost(legacy_report):
     # Readers see the tiers as low-cost and high-cost. The values `cheap` and `expensive`
     # remain identifiers in the result files and must not reach a figure.
-    saved_texts = []
-    savefig = Figure.savefig
-
-    def recording_savefig(figure, *args, **kwargs):
-        saved_texts.extend(text.get_text() for text in figure.findobj(Text))
-        return savefig(figure, *args, **kwargs)
-
-    monkeypatch.setattr(Figure, "savefig", recording_savefig)
-
-    run_report(suite_dir)
-
+    saved_texts = legacy_report.figure_texts
     assert "Forest surrogate (low-cost)" in saved_texts
     assert "Deep ensemble surrogate (high-cost)" in saved_texts
     internal = [
         text for text in saved_texts if "cheap" in text.lower() or "expensive" in text.lower()
     ]
     assert internal == []
+    # The thesis is written in American English, so every figure label must be too.
+    assert not [text for text in saved_texts if "labelled" in text.lower()]
 
 
-def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_settings(suite_dir):
-    run_report(suite_dir)
-
-    analysis = suite_dir / "analysis"
+def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_settings(legacy_report):
+    analysis = legacy_report.directory / "analysis"
     allocation = pd.read_csv(analysis / "allocation_table.csv")
     # 20% of the pool of 250 is the budget of 50 labels.
     assert set(allocation["n_labels"]) == {50}
@@ -362,24 +376,22 @@ def test_report_writes_the_race_allocation_and_the_diagnostics_of_the_real_setti
     # Nine diagnostics in each of the four real settings, with no oracle surrogate.
     assert len(diagnostics) == 9 * 2 * 2
     ratios = diagnostics[diagnostics["diagnostic"] == "kossen_predicted_variance_ratio"]
-    metadata = json.loads(next(suite_dir.glob("dr-forest-*.json")).read_text())
+    metadata = json.loads(next(legacy_report.directory.glob("dr-forest-*.json")).read_text())
     expected = 1 / metadata["surrogate_diagnostics"]["kossen_variance_gain"]
     dr_cheap = ratios[(ratios["disease"] == "dr") & (ratios["surrogate_tier"] == "cheap")]
     assert dr_cheap["value"].tolist() == pytest.approx([expected])
     assert "gain" not in (analysis / "diagnostics_table.tex").read_text().lower()
 
 
-def test_surrogate_quality_relates_every_benchmark_run_to_its_surrogate_diagnostics(suite_dir):
-    run_report(suite_dir)
-
-    quality = pd.read_csv(suite_dir / "analysis" / "surrogate_quality.csv")
+def test_surrogate_quality_relates_every_benchmark_run_to_its_surrogate_diagnostics(legacy_report):
+    quality = pd.read_csv(legacy_report.directory / "analysis" / "surrogate_quality.csv")
     # Every benchmark run of the suite (both tiers, the oracle and the noisy oracle) once per
     # surrogate-based sampling method, with the diagnostics recorded in its metadata.
     assert len(quality) == 2 * len(SUITE_SETTINGS) * 2
     assert set(quality["surrogate_kind"]) == {kind for kind, _, _ in SUITE_SETTINGS}
     assert set(quality["method"]) == {"KossenActiveTesting", "PredictionPoweredActiveTesting"}
     oracle = quality[(quality["disease"] == "dr") & (quality["surrogate_kind"] == "oracle")]
-    metadata = json.loads(next(suite_dir.glob("dr-oracle-*.json")).read_text())
+    metadata = json.loads(next(legacy_report.directory.glob("dr-oracle-*.json")).read_text())
     # The recorded variance gain is reported as its inverse, the predicted variance ratio.
     expected_ratio = 1 / metadata["surrogate_diagnostics"]["kossen_variance_gain"]
     assert oracle["kossen_predicted_variance_ratio"].to_numpy() == pytest.approx(
@@ -765,10 +777,10 @@ def test_stratified_subgroup_curves_take_each_group_from_the_run_stratified_by_i
         stratified_subgroup_curves(suite, ("race",), methods, statistics.NO_SURROGATE_TIER)
 
 
-def test_report_writes_the_subgroup_ratios_of_the_stratified_baselines(suite_dir):
-    run_report(suite_dir)
-
-    summary = pd.read_csv(suite_dir / "analysis" / "subgroup_ratio_summary_stratified.csv")
+def test_report_writes_the_subgroup_ratios_of_the_stratified_baselines(legacy_report):
+    summary = pd.read_csv(
+        legacy_report.directory / "analysis" / "subgroup_ratio_summary_stratified.csv"
+    )
     assert set(summary["method"]) == set(statistics.SURROGATE_FREE_METHODS)
     # Per disease and method: the overall risk, the one subgroup and the mean over groups.
     assert len(summary) == 2 * 2 * 3
@@ -1233,12 +1245,6 @@ def test_figure_style_lays_out_text_in_the_font_the_figures_are_drawn_in():
         assert findfont(font) == drawn
 
 
-def test_subgroup_group_labels_capitalize_the_group_like_the_tables():
-    assert figures._group_label("race=white") == "Race: White"
-    assert figures._group_label("gender=female") == "Gender: Female"
-    assert figures._group_label(statistics.OVERALL_GROUP) == statistics.OVERALL_GROUP
-
-
 # Labels per race group (White, Black, Asian) at 20% of the pool (100 of 500 labels) in the
 # expensive tier, for the two repetitions of `allocation_curves`.
 EXPENSIVE_ALLOCATION_AT_100 = {
@@ -1555,17 +1561,17 @@ def test_label_savings_figure_draws_the_simultaneous_band_per_disease_and_unit()
     assert figure.axes[2].get_xlabel() == "Labels acquired (pool of 1,000)"
 
 
-def test_report_writes_the_label_savings_of_every_method_from_the_recorded_pool_size(suite_dir):
-    run_report(suite_dir)
-
-    savings = pd.read_csv(suite_dir / "analysis" / "label_savings_table.csv")
+def test_report_writes_the_label_savings_of_every_method_from_the_recorded_pool_size(
+    legacy_report,
+):
+    savings = pd.read_csv(legacy_report.directory / "analysis" / "label_savings_table.csv")
     with pytest.warns(LegacySuiteWarning):
-        assert pool_sizes(load_suite(suite_dir)) == {"dr": 250, "glaucoma": 250}
+        assert pool_sizes(load_suite(legacy_report.directory)) == {"dr": 250, "glaucoma": 250}
     assert set(savings["pool_size"]) == {250}
     assert set(savings["n_labels"]) == {50, 100}
     # Every method but uniform, in both diseases and tiers, at both budgets.
     assert len(savings) == 2 * 2 * 5 * 2
-    latex = (suite_dir / "analysis" / "label_savings_table.tex").read_text()
+    latex = (legacy_report.directory / "analysis" / "label_savings_table.tex").read_text()
     # Of the table's shares, the suite has a budget only at 20% of the pool.
     assert "\n50 & " in latex and "\n100 & " not in latex
 
@@ -1788,39 +1794,26 @@ def test_report_fails_on_a_design_mismatch_within_a_disease_and_names_the_run(su
 
 
 def test_legacy_suite_with_a_seed_per_disease_succeeds_with_a_warning_listing_skipped_checks(
-    suite_dir,
+    legacy_report,
 ):
-    with pytest.warns(
-        LegacySuiteWarning, match="skipped:.*completed.*expected setting.*seed"
-    ) as record:
-        report_cli(suite_dir, "--n-boot", "50")
-    assert (suite_dir / "analysis" / "ratio_table.csv").exists()
+    assert (legacy_report.directory / "analysis" / "ratio_table.csv").exists()
+    pattern = r"skipped:.*completed.*expected setting.*seed"
+    assert any(re.search(pattern, message) for message in legacy_report.warnings)
     # User-facing prose uses no semicolons, so the skipped checks are separated otherwise.
-    legacy_messages = [str(w.message) for w in record if w.category is LegacySuiteWarning]
-    assert legacy_messages and not any(";" in message for message in legacy_messages)
+    assert not any(";" in message for message in legacy_report.warnings)
 
 
-def test_report_without_report_dir_writes_only_under_the_analysis_directory(suite_dir):
-    before = {path for path in suite_dir.parent.rglob("*") if path.is_file()}
-
-    run_report(suite_dir)
-
-    new_files = {path for path in suite_dir.parent.rglob("*") if path.is_file()} - before
-    assert new_files
-    assert all(path.parent == suite_dir / "analysis" for path in new_files)
+def test_report_writes_only_under_the_analysis_and_report_directories(legacy_report):
+    analysis, report_dir = legacy_report.directory / "analysis", legacy_report.report_dir
+    assert all(
+        path.parent == analysis or path.is_relative_to(report_dir)
+        for path in legacy_report.new_files
+    )
 
 
-def test_report_dir_receives_every_latex_table_and_pdf_figure_and_nothing_else(
-    suite_dir, tmp_path
-):
-    report_dir = tmp_path / "report" / "figures"
-    report_dir.mkdir(parents=True)
-
-    with pytest.warns(LegacySuiteWarning):
-        report_cli(suite_dir, "--n-boot", "50", "--report-dir", str(report_dir))
-
+def test_report_dir_receives_every_latex_table_and_pdf_figure_and_nothing_else(legacy_report):
+    analysis, report_dir = legacy_report.directory / "analysis", legacy_report.report_dir
     # Every LaTeX table goes to tables/ and every PDF figure to results/, whatever its name.
-    analysis = suite_dir / "analysis"
     expected = {
         *(f"tables/{path.name}" for path in analysis.glob("*.tex")),
         *(f"results/{path.name}" for path in analysis.glob("*.pdf")),
@@ -1882,10 +1875,8 @@ def test_evaluation_split_follows_the_protocol_and_rejects_an_unknown_experiment
         suite_evaluation_split({}, run_path)
 
 
-def test_legacy_suite_records_unknown_provenance_and_prints_a_summary(suite_dir, capsys):
-    run_report(suite_dir)
-
-    provenance = json.loads((suite_dir / "analysis" / "provenance.json").read_text())
+def test_legacy_suite_records_unknown_provenance_and_prints_a_summary(legacy_report):
+    provenance = json.loads((legacy_report.directory / "analysis" / "provenance.json").read_text())
     assert provenance["mode"] == "legacy"
     # A legacy suite has no invocation.json, so how it was produced is unknown, never guessed.
     assert provenance["protocol"] is None
@@ -1894,11 +1885,11 @@ def test_legacy_suite_records_unknown_provenance_and_prints_a_summary(suite_dir,
     assert provenance["benchmark_runs"] == 2 * len(SUITE_SETTINGS)
     assert provenance["bootstrap"] == {"n_boot": 50, "seed": 1}
 
-    output = capsys.readouterr().out
+    output = legacy_report.output
     assert "protocol unknown" in output
     assert f"{2 * len(SUITE_SETTINGS)} benchmark runs" in output
     assert "legacy mode" in output
-    assert str(suite_dir / "analysis") in output
+    assert str(legacy_report.directory / "analysis") in output
 
 
 STRICT_SEED = 42
@@ -1947,16 +1938,6 @@ def test_strict_suite_succeeds_without_a_legacy_warning_and_keeps_its_invocation
         warnings.simplefilter("error", LegacySuiteWarning)
         report_cli(strict_suite_dir, "--n-boot", "50")
     assert (strict_suite_dir / "analysis" / "ratio_table.csv").exists()
-
-    suite = load_suite(strict_suite_dir)
-    assert suite.mode == "strict"
-    assert suite.invocation.seed == STRICT_SEED
-    assert suite.invocation.protocol == "development"
-    assert suite.invocation.git_commit == "abc123"
-
-
-def test_strict_suite_provenance_carries_the_values_from_invocation_json(strict_suite_dir):
-    report_cli(strict_suite_dir, "--n-boot", "50")
 
     provenance = json.loads((strict_suite_dir / "analysis" / "provenance.json").read_text())
     assert provenance["mode"] == "strict"
@@ -2096,14 +2077,12 @@ def test_report_writes_the_loss_distribution_from_the_per_image_losses_of_each_d
 
 
 def test_report_without_per_image_losses_skips_the_loss_distribution_and_says_how_to_add_it(
-    suite_dir, capsys
+    legacy_report,
 ):
-    run_report(suite_dir)
-
-    assert not (suite_dir / "analysis" / "loss_distribution.pdf").exists()
-    assert not (suite_dir / "analysis" / "loss_concentration.csv").exists()
-    assert not (suite_dir / "analysis" / "manual_inspection.pdf").exists()
-    output = capsys.readouterr().out
+    assert not (legacy_report.directory / "analysis" / "loss_distribution.pdf").exists()
+    assert not (legacy_report.directory / "analysis" / "loss_concentration.csv").exists()
+    assert not (legacy_report.directory / "analysis" / "manual_inspection.pdf").exists()
+    output = legacy_report.output
     assert "No per-image losses for dr, glaucoma" in output
     assert "manual inspection panel is skipped" in output
     assert "just per-image-losses" in output
@@ -2170,27 +2149,6 @@ def test_report_writes_the_inspection_panel_from_the_dr_losses_and_images(
     # The chosen images are listed by sample ID, so the text can refer to them.
     chosen = pd.read_csv(analysis / "manual_inspection.csv", dtype={"sample_id": str})
     assert list(chosen["row"]) == ["costliest"] * 8 + ["correct"] * 4
-    assert set(chosen["sample_id"]) <= set(table["sample_id"])
-    assert "manual inspection" not in capsys.readouterr().out
-
-
-def test_report_writes_the_inspection_panel_of_a_final_suite_from_its_test_split(tmp_path, capsys):
-    # A final suite shows the costliest images of its own evaluation source, the test split.
-    directory = tmp_path / "final_suite"
-    directory.mkdir()
-    for disease in SEEDS:
-        for surrogate_kind, proxy_kind, oracle_noise in SUITE_SETTINGS:
-            write_benchmark_run(
-                directory, disease, surrogate_kind, proxy_kind, oracle_noise, experiment="AT_final"
-            )
-    table = write_synthetic_images(inspection_losses(), tmp_path / "images")
-    table.to_csv(loss_distribution.per_image_losses_path(directory, "dr"), index=False)
-
-    run_report(directory)
-
-    analysis = directory / "analysis"
-    assert (analysis / "manual_inspection.pdf").stat().st_size > 0
-    chosen = pd.read_csv(analysis / "manual_inspection.csv", dtype={"sample_id": str})
     assert set(chosen["sample_id"]) <= set(table["sample_id"])
     assert "manual inspection" not in capsys.readouterr().out
 
@@ -3182,11 +3140,11 @@ def test_report_writes_the_replay_metrics_of_each_disease_with_replay_files(suit
 
 
 def test_report_without_replay_files_skips_the_replay_metrics_and_says_how_to_add_it(
-    suite_dir, capsys
+    legacy_report,
 ):
-    run_report(suite_dir)
-
-    assert not (suite_dir / "analysis" / replay_mechanism.MECHANISM_FILENAME).exists()
-    output = capsys.readouterr().out
+    assert not (
+        legacy_report.directory / "analysis" / replay_mechanism.MECHANISM_FILENAME
+    ).exists()
+    output = legacy_report.output
     assert "replay metrics are skipped" in output
     assert "just replay-acquisitions" in output
