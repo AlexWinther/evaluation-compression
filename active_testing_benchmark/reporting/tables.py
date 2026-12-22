@@ -225,14 +225,18 @@ def label_savings_table_latex(
     return "\n".join(lines) + "\n"
 
 
-def subgroup_ratio_table_latex(summary: pd.DataFrame, alpha: float = ALPHA) -> str:
+def subgroup_ratio_table_latex(
+    summary: pd.DataFrame, counts: pd.DataFrame, alpha: float = ALPHA
+) -> str:
     """Reporting groups by (disease, surrogate tier) for one method, as a booktabs tabular.
 
     `summary` is the output of `statistics.subgroup_ratio_summary`. Cells and marks are as in
-    `ratio_table_latex`. The groups are listed by attribute, in the order of `summary`, and
-    the geometric mean over the groups comes last. The overall risk is left out, since the
-    ratio table reports it over every budget. A group that the label rule leaves out at every
-    budget has a dash.
+    `ratio_table_latex`. `counts` are the expected pool counts of
+    `pool_counts.suite_pool_counts`, shown as whole images (N) and positives (Pos.) in front
+    of the ratios of each disease. The groups are listed by attribute, in the order of
+    `summary`, and the geometric mean over the groups comes last. The overall risk is left
+    out, since the ratio table reports it over every budget. A group that the label rule
+    leaves out at every budget has a dash.
     """
     cells = table_cells(summary, alpha)
     cells["text"] = cells["text"].mask(is_left_out(cells), "--")
@@ -240,14 +244,41 @@ def subgroup_ratio_table_latex(summary: pd.DataFrame, alpha: float = ALPHA) -> s
     diseases = [disease for disease in DISEASE_LABELS if disease in set(summary["disease"])]
     groups = summary.loc[summary["attribute"] != "", ["attribute", "group"]].drop_duplicates()
 
-    lines = _table_header(diseases, ("Attribute", "Group"))
+    count_of = counts.set_index(["group", "disease"])
+
+    def entries_of(group: str) -> list[str]:
+        """The counts and then the ratios of one row, disease by disease."""
+        entries = []
+        for disease in diseases:
+            if group == ALL_GROUPS:
+                entries += ["", ""]
+            else:
+                entries += [
+                    f"{count_of.loc[(group, disease), field]:.0f}" for field in ("n", "pos")
+                ]
+            entries += _row_entries(cells, (group,), [disease])
+        return entries
+
+    width = 2 + len(TIERS)
+    spans = [rf"\multicolumn{{{width}}}{{c}}{{{DISEASE_LABELS[d]}}}" for d in diseases]
+    rules = [
+        rf"\cmidrule(lr){{{3 + i * width}-{2 + (i + 1) * width}}}" for i in range(len(diseases))
+    ]
+    tier_names = [TIER_LABELS[tier] for tier in TIERS]
+    lines = [
+        rf"\begin{{tabular}}{{ll{('rr' + 'c' * len(TIERS)) * len(diseases)}}}",
+        r"\toprule",
+        " & & " + " & ".join(spans) + r" \\",
+        " ".join(rules),
+        "Attribute & Group & " + " & ".join(["N", "Pos.", *tier_names] * len(diseases)) + r" \\",
+    ]
     for attribute, in_attribute in groups.groupby("attribute", sort=False):
         lines.append(r"\midrule")
         for i, group in enumerate(in_attribute["group"]):
             name = attribute.capitalize() if i == 0 else ""
-            entries = _row_entries(cells, (group,), diseases)
+            entries = entries_of(group)
             lines.append(f"{name} & {_group_value(group)} & " + " & ".join(entries) + r" \\")
-    entries = _row_entries(cells, (ALL_GROUPS,), diseases)
+    entries = entries_of(ALL_GROUPS)
     lines += [
         r"\midrule",
         r"\multicolumn{2}{l}{Across groups} & " + " & ".join(entries) + r" \\",

@@ -448,7 +448,7 @@ def write_subgroup_outputs(
         written.append(csv_path)
         if name in SUBGROUP_TABLE_METHODS:
             table_path = analysis_dir / f"subgroup_ratio_table_{name}.tex"
-            table_path.write_text(tables.subgroup_ratio_table_latex(summary))
+            table_path.write_text(tables.subgroup_ratio_table_latex(summary, counts))
             written.append(table_path)
             continue
         written += figures.save_figure(

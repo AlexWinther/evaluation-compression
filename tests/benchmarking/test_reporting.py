@@ -1357,19 +1357,28 @@ def test_subgroup_ratio_table_lists_the_groups_by_attribute_without_the_overall_
         ]
     )
 
-    lines = tables.subgroup_ratio_table_latex(summary).splitlines()
+    counts = pd.DataFrame(
+        {
+            "disease": "dr",
+            "group": ["gender=female", "gender=male", "race=white", "race=asian"],
+            "n": [55.4, 44.6, 77.2, 7.8],
+            "pos": [4.0, 5.0, 6.0, 0.6],
+        }
+    )
+
+    lines = tables.subgroup_ratio_table_latex(summary, counts).splitlines()
 
     better_text = r"\textbf{0.20 [0.10, 0.30]}"
     worse_text = r"3.00 [2.00, 4.00]$^{\boldsymbol{\dagger}}$"
     assert lines[lines.index(r"\midrule") :] == [
         r"\midrule",
-        rf"Gender & Female & {worse_text} & {worse_text} \\",
-        rf" & Male & {better_text} & {better_text} \\",
+        rf"Gender & Female & 55 & 4 & {worse_text} & {worse_text} \\",
+        rf" & Male & 45 & 5 & {better_text} & {better_text} \\",
         r"\midrule",
-        r"Race & White & 0.20 [0.10, 0.30] & 0.20 [0.10, 0.30] \\",
-        r" & Asian & -- & -- \\",
+        r"Race & White & 77 & 6 & 0.20 [0.10, 0.30] & 0.20 [0.10, 0.30] \\",
+        r" & Asian & 8 & 1 & -- & -- \\",
         r"\midrule",
-        rf"\multicolumn{{2}}{{l}}{{Across groups}} & {better_text} & {better_text} \\",
+        rf"\multicolumn{{2}}{{l}}{{Across groups}} &  &  & {better_text} & {better_text} \\",
         r"\bottomrule",
         r"\end{tabular}",
     ]
