@@ -1636,6 +1636,33 @@ def test_ase_crossover_is_the_first_budget_from_which_uniform_stays_better():
     assert crossover.loc["expensive", "ase_rmse_largest_budget"] == pytest.approx(0.01)
 
 
+def test_rmse_over_model_seeds_averages_the_mse_of_the_seeds_arithmetically():
+    # Uniform's MSE is 0.01 for one model and 0.09 for the other, 0.05 on average. The
+    # geometric mean, which the ratios use, would be 0.03.
+    errors = pd.concat(
+        [
+            errors_from_absolute_errors(
+                {
+                    "cheap": {
+                        "UniformSampleMean": (error,) * 4,
+                        "ActiveSurrogateEstimator": (0.2,) * 4,
+                    }
+                }
+            ).assign(**{statistics.MODEL_SEED: model_seed})
+            for model_seed, error in ((7, 0.1), (9, 0.3))
+        ],
+        ignore_index=True,
+    )
+
+    curves = statistics.rmse_curves(errors, n_boot=200, seed=0)
+
+    uniform = curves[curves["method"] == "UniformSampleMean"]
+    assert uniform["rmse"].to_numpy() == pytest.approx(np.sqrt(0.05))
+    # A replicate can draw the same model twice, so the interval reaches both models.
+    assert uniform["lo"].to_numpy() == pytest.approx(0.1)
+    assert uniform["hi"].to_numpy() == pytest.approx(0.3)
+
+
 def test_rank_tests_on_methods_ordered_the_same_way_in_every_repetition():
     # In every repetition Kossen has half uniform's error and ASE twice it, so the ranks are
     # 1, 2 and 3 everywhere. The differences grow with the repetition, so they have no ties.

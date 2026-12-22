@@ -469,6 +469,29 @@ def label_savings(curves: pd.DataFrame, pool_sizes: dict[str, int]) -> pd.DataFr
     return savings
 
 
+def bootstrap_mse(
+    matrix: pd.DataFrame, rng: np.random.Generator, n_boot: int
+) -> tuple[pd.Series, pd.DataFrame]:
+    """MSE per (method, budget), estimated and in each bootstrap replicate.
+
+    Over a multi-seed set, the MSE is the arithmetic mean of the per-seed MSEs, since it is an
+    error and not a ratio. `bootstrap_log_mse` takes the geometric mean instead, which the
+    MSE ratios need. Both use the same draws, and for one suite they agree.
+    """
+    if MODEL_SEED not in matrix.index.names:
+        log_mse, log_replicates = bootstrap_log_mse(matrix, rng, n_boot)
+        return np.exp(log_mse), np.exp(log_replicates)
+    values = [matrix.to_numpy()[rows] for rows in rows_per_seed(matrix.index)]
+    draws = draw_seed_bootstrap([len(seed_values) for seed_values in values], rng, n_boot)
+    estimate = np.mean([seed_values.mean(axis=0) for seed_values in values], axis=0)
+    total = np.zeros((n_boot, matrix.shape[1]))
+    for drawn, draw_weights in zip(draws.drawn_seeds, draws.weights):
+        for position, seed_weights in enumerate(draw_weights):
+            total[drawn == position] += seed_weights @ values[position]
+    replicates = pd.DataFrame(total / len(values), columns=matrix.columns)
+    return pd.Series(estimate, index=matrix.columns), replicates
+
+
 # The method whose RMSE is compared with uniform sampling in the ASE crossover.
 ASE = "ActiveSurrogateEstimator"
 
@@ -478,7 +501,8 @@ def rmse_curves(
 ) -> pd.DataFrame:
     """RMSE of every method at every budget, with a pointwise percentile interval.
 
-    Uses the same bootstrap over whole repetitions and the same draws as
+    Over a multi-seed set, the RMSE is the root of the arithmetic mean of the per-seed MSEs
+    (`bootstrap_mse`). Uses the same bootstrap over whole repetitions and the same draws as
     `geo_mean_ratio_summary` (a fresh generator per surrogate tier, diseases in sorted
     order). The interval is the square root of the percentile interval of the MSE, which is
     the percentile interval of the RMSE because the square root is monotone. Returns one row
@@ -490,17 +514,17 @@ def rmse_curves(
         rng = np.random.default_rng(seed)
         for disease, in_disease in in_tier.groupby("disease"):
             matrix = repetition_matrix(in_disease)
-            log_mse, log_mse_replicates = bootstrap_log_mse(matrix, rng, n_boot)
+            mse, mse_replicates = bootstrap_mse(matrix, rng, n_boot)
             for method in matrix.columns.get_level_values("method").unique():
-                lo, hi = percentile_interval(np.exp(log_mse_replicates[method].to_numpy()))
+                lo, hi = percentile_interval(mse_replicates[method].to_numpy())
                 frames.append(
                     pd.DataFrame(
                         {
                             "disease": disease,
                             "surrogate_tier": tier,
                             "method": method,
-                            "budget": log_mse[method].index,
-                            "rmse": np.sqrt(np.exp(log_mse[method].to_numpy())),
+                            "budget": mse[method].index,
+                            "rmse": np.sqrt(mse[method].to_numpy()),
                             "lo": np.sqrt(lo),
                             "hi": np.sqrt(hi),
                         }
