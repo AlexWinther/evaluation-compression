@@ -198,7 +198,9 @@ def test_resnet_ensemble_is_calibrated_cached_and_rejects_a_stale_cache(
 ):
     data = FixedLogits(2)
     config = train.TrainingConfig(max_epochs=2, batch_size=4, random_state=3)
-    members, seeds = train.train_resnet_ensemble(data, data, ["no", "yes"], config, "cpu", tmp_path)
+    members, seeds = train.train_resnet_ensemble(
+        data, data, ["no", "yes"], config, "cpu", tmp_path
+    )
     assert seeds == train.member_seeds(3, "resnet_ensemble")
     assert len(members) == train.ENSEMBLE_SIZE
     assert linear_members == [True] * train.ENSEMBLE_SIZE

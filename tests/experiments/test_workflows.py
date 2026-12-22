@@ -1302,6 +1302,7 @@ def test_reproduction_check_compares_stored_diagnostics_and_skips_new_ones():
     # A diagnostic that is undefined for the setting is stored as missing, and agrees.
     assert comparison.loc["xwed_spearman", "reproduced"]
     # A diagnostic the run did not record has nothing to be compared with.
-    assert pd.isna(comparison.loc["new", "stored"]) and pd.isna(comparison.loc["new", "reproduced"])
+    assert pd.isna(comparison.loc["new", "stored"]) and pd.isna(
+        comparison.loc["new", "reproduced"]
+    )
     assert comparison.loc["new", "recomputed"] == 2.0
-

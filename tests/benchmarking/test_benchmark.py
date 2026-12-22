@@ -435,8 +435,9 @@ def test_ase_update_frequency_accepts_every_positive_value(frequency, valid):
         with pytest.raises(ValueError, match="positive"):
             build_method_configs(auxiliary, 2, ase_update_every=frequency)
         return
-    ase = method_kwargs(build_method_configs(auxiliary, 2, ase_update_every=frequency),
-                        ActiveSurrogateEstimator)
+    ase = method_kwargs(
+        build_method_configs(auxiliary, 2, ase_update_every=frequency), ActiveSurrogateEstimator
+    )
     assert ase["update_every"] == 1
 
 
@@ -589,22 +590,22 @@ def test_cached_predictions_match_the_modules_and_refit_forests_in_isolation():
 
 
 def run_small_benchmark(dataset, **kwargs):
-    defaults = dict(
-        model=nn.Identity(),
-        dataset=dataset,
-        auxiliary=SimpleNamespace(
+    defaults = {
+        "model": nn.Identity(),
+        "dataset": dataset,
+        "auxiliary": SimpleNamespace(
             surrogates=(FixedLogits([0.7, 0.3]), FixedLogits([0.4, 0.6])),
             proxy=FixedLogits([0.5, 0.5]),
             surrogate_kind="resnet_ensemble",
         ),
-        num_classes=2,
-        device="cpu",
-        seed=3,
-        repetitions=3,
-        budget=4,
-        protected_columns=("gender",),
-        stratification_attribute="gender",
-    )
+        "num_classes": 2,
+        "device": "cpu",
+        "seed": 3,
+        "repetitions": 3,
+        "budget": 4,
+        "protected_columns": ("gender",),
+        "stratification_attribute": "gender",
+    }
     return benchmark.run_benchmark(**{**defaults, **kwargs})
 
 

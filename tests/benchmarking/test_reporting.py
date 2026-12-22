@@ -1,4 +1,4 @@
-from itertools import combinations
+from itertools import combinations, pairwise
 import json
 import shutil
 import warnings
@@ -40,8 +40,8 @@ from active_testing_benchmark.reporting.suite import (
     pool_sizes,
     stratified_subgroup_curves,
 )
-from active_testing_benchmark.reporting.suite import evaluation_split as suite_evaluation_split
 from active_testing_benchmark.reporting.suite import estimation_errors as suite_estimation_errors
+from active_testing_benchmark.reporting.suite import evaluation_split as suite_evaluation_split
 
 METHODS = (
     "UniformSampleMean",
@@ -886,7 +886,9 @@ def test_surrogate_diagnostics_fill_unrecorded_values_from_the_recomputed_file(s
         for index in recorded.index
         for name, value in (("ppat_variance_gain", 1.0 + index), ("kossen_variance_gain", 99.0))
     ]
-    pd.DataFrame(rows).assign(stored=np.nan).to_csv(tuning_diagnostics_path(suite_dir), index=False)
+    pd.DataFrame(rows).assign(stored=np.nan).to_csv(
+        tuning_diagnostics_path(suite_dir), index=False
+    )
 
     filled = surrogate_diagnostics(suite)
 
@@ -1172,7 +1174,7 @@ def test_subgroup_ratio_interval_plot_shows_counts_left_of_each_panel_and_names_
         labels = [label for label in ax.get_xticklabels() if label.get_visible()]
         assert "1" in {label.get_text() for label in labels}
         boxes = sorted(rendered_extents(figure, labels), key=lambda box: box.x0)
-        assert all(right.x0 - left.x1 >= gap for left, right in zip(boxes, boxes[1:]))
+        assert all(right.x0 - left.x1 >= gap for left, right in pairwise(boxes))
 
 
 def test_subgroup_ratio_interval_plot_greys_out_a_left_out_group_without_an_interval():
@@ -1846,9 +1848,11 @@ def test_missing_report_dir_fails_before_writing_and_says_the_submodule_is_missi
 def test_missing_fairvision_metadata_fails_before_writing_and_says_how_to_download_it(suite_dir):
     (fairvision_root(suite_dir) / "glaucoma" / "metadata.csv").unlink()
 
-    with pytest.raises(SystemExit, match="just fairvision-metadata glaucoma"):
-        with pytest.warns(LegacySuiteWarning):
-            report_cli(suite_dir, "--n-boot", "50")
+    with (
+        pytest.raises(SystemExit, match="just fairvision-metadata glaucoma"),
+        pytest.warns(LegacySuiteWarning),
+    ):
+        report_cli(suite_dir, "--n-boot", "50")
     assert not (suite_dir / "analysis").exists()
 
 
@@ -2562,7 +2566,9 @@ def test_diagnostics_scatter_gives_panels_with_shared_axes_the_same_limits():
                 "KossenActiveTesting", np.linspace(0.9, 1.3, 8), np.linspace(0.95, 1.4, 8)
             ),
             method_points(
-                "PredictionPoweredActiveTesting", np.linspace(0.7, 1.0, 8), np.linspace(0.6, 1.0, 8)
+                "PredictionPoweredActiveTesting",
+                np.linspace(0.7, 1.0, 8),
+                np.linspace(0.6, 1.0, 8),
             ),
             method_points(
                 "ActiveSurrogateEstimator", np.linspace(0.1, 0.4, 8), np.linspace(2.0, 30.0, 8)
@@ -3113,7 +3119,9 @@ def test_ppat_ablation_table_has_a_block_per_disease_with_the_paired_comparisons
     assert lines[2] == r"Comparison & Seeds & All budgets & 1--10\% & 11--25\% & 26--50\% \\"
     assert r"\multicolumn{6}{l}{\emph{DR}} \\" in lines
     assert r"\multicolumn{6}{l}{\emph{Glaucoma}} \\" in lines
-    kossen = lines.index(r"Kossen vs. uniform & 2 & " + " & ".join(["0.90 [0.90, 0.90]"] * 4) + r" \\")
+    kossen = lines.index(
+        r"Kossen vs. uniform & 2 & " + " & ".join(["0.90 [0.90, 0.90]"] * 4) + r" \\"
+    )
     assert lines[kossen + 3] == r"\addlinespace"
     assert lines[kossen + 4].startswith(r"$\lambda = 0$ vs. Kossen & 2 & 0.94 [0.94, 0.94]")
 
@@ -3152,7 +3160,10 @@ def test_ppat_ablation_reproduces_the_report_and_writes_its_outputs(tmp_path, ca
     partial = ppat_ablation.write_ppat_ablation(tmp_path / "partial", *arguments)
     assert set(pd.read_csv(partial[1])["disease"]) == {"dr"}
     assert "No PPAT ablation of glaucoma for 1 of the 2 model seeds" in capsys.readouterr().out
-    assert ppat_ablation.write_ppat_ablation(tmp_path, *arguments[:2], ["glaucoma"], *arguments[3:]) == []
+    assert (
+        ppat_ablation.write_ppat_ablation(tmp_path, *arguments[:2], ["glaucoma"], *arguments[3:])
+        == []
+    )
     assert "just ppat-ablation" in capsys.readouterr().out
 
 
