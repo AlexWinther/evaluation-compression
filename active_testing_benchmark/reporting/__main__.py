@@ -139,9 +139,9 @@ def write_outputs(
     written += write_predicted_variance_ratio_accuracy(suite.analysis_dir, quality)
     subgroups = subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     written += write_subgroup_outputs(suite.analysis_dir, subgroups, counts, summary, n_boot, seed)
-    written += write_stratified_subgroup_summary(
-        suite.analysis_dir, stratified_curves(suite), n_boot, seed
-    )
+    stratified = stratified_curves(suite)
+    written += write_stratified_subgroup_summary(suite.analysis_dir, stratified, n_boot, seed)
+    written += write_subgroup_rmse(suite.analysis_dir, subgroups, stratified)
     allocation_curves = label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
     written += write_appendix_tables(suite.analysis_dir, allocation_curves, diagnostics)
     written += loss_distribution.write_loss_distribution(suite)
@@ -259,9 +259,9 @@ def write_seed_set_outputs(
         seeds, lambda suite: subgroup_curves(suite, statistics.SUBGROUP_ATTRIBUTES)
     )
     written += write_subgroup_outputs(analysis_dir, subgroups, counts, summary, n_boot, seed)
-    written += write_stratified_subgroup_summary(
-        analysis_dir, seed_set.across_seeds(seeds, stratified_curves), n_boot, seed
-    )
+    stratified = seed_set.across_seeds(seeds, stratified_curves)
+    written += write_stratified_subgroup_summary(analysis_dir, stratified, n_boot, seed)
+    written += write_subgroup_rmse(analysis_dir, subgroups, stratified)
     allocation_curves = seed_set.across_seeds(
         seeds, lambda suite: label_allocation_curves(suite, statistics.ALLOCATION_ATTRIBUTE)
     )
@@ -501,6 +501,29 @@ def write_stratified_subgroup_summary(
     path = analysis_dir / STRATIFIED_SUBGROUP_FILENAME
     summary.to_csv(path, index=False)
     return [path]
+
+
+def write_subgroup_rmse(
+    analysis_dir: Path, curves: pd.DataFrame, stratified: pd.DataFrame
+) -> list[Path]:
+    """Write `subgroup_rmse`, the absolute error of every reporting group, as CSV and figure.
+
+    `curves` are the subgroup curves of the surrogate methods and uniform sampling, and
+    `stratified` those of the stratified baselines (`stratified_curves`). The CSV has every
+    setting and method, and the figure a selection (`figures.subgroup_rmse_plot`).
+    """
+    # Uniform sampling is in both, so it is taken from `curves` only.
+    stratified = stratified[stratified["method"] != statistics.BASELINE]
+    rmse = pd.concat(
+        [statistics.subgroup_rmse(curves), statistics.subgroup_rmse(stratified)],
+        ignore_index=True,
+    )
+    path = analysis_dir / "subgroup_rmse.csv"
+    rmse.to_csv(path, index=False)
+    return [
+        path,
+        *figures.save_figure(figures.subgroup_rmse_plot(rmse), analysis_dir, "subgroup_rmse"),
+    ]
 
 
 def write_oracle_correlations(analysis_dir: Path, quality: pd.DataFrame) -> list[Path]:

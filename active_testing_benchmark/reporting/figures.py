@@ -593,6 +593,88 @@ def ase_rmse_plot(
     return figure
 
 
+# Reporting groups of the subgroup RMSE figure with their colour and line style. Each attribute
+# has one hue, and its smaller groups are darker, so the order of the shades shows whether the
+# error follows the size of the group.
+GROUP_STYLES = {
+    "race=white": ("#6da7ec", "-"),
+    "race=black": ("#2a78d6", "-"),
+    "race=asian": ("#0d366b", "-"),
+    "gender=female": ("#ec835a", "--"),
+    "gender=male": ("#a33a10", "--"),
+}
+SUBGROUP_RMSE_METHODS = (
+    BASELINE,
+    "KossenActiveTesting",
+    "PredictionPoweredActiveTesting",
+    "StratifiedSampleMeanBalanced",
+)
+# Lowest RMSE on the log axis. The error is zero once every member of a group is labelled, so
+# a line leaves the panel there.
+SUBGROUP_RMSE_FLOOR = 0.01
+
+
+def subgroup_rmse_plot(
+    rmse: pd.DataFrame,
+    surrogate_tier: str = "expensive",
+    figsize: tuple[float, float] = (FULL_WIDTH, 4.2),
+) -> Figure:
+    """RMSE of every reporting group versus budget, one panel per method and disease.
+
+    `rmse` is the output of `statistics.subgroup_rmse`. The methods that use a surrogate are
+    those of `surrogate_tier`. All panels share their axes.
+    """
+    shown = rmse[
+        rmse["surrogate_tier"].isin((surrogate_tier, NO_SURROGATE_TIER))
+        & rmse["method"].isin(SUBGROUP_RMSE_METHODS)
+    ]
+    diseases = present_diseases(shown)
+    groups = [group for group in GROUP_STYLES if group in set(shown["group"])]
+    method_labels = {BASELINE: "Uniform", **METHOD_LABELS}
+    with figure_style():
+        figure = Figure(figsize=figsize)
+        axes = figure.subplots(
+            len(diseases), len(SUBGROUP_RMSE_METHODS), sharex=True, sharey=True, squeeze=False
+        )
+        y_max = shown["rmse"].max() * 1.1
+        ticks = [tick for tick in RMSE_TICKS if SUBGROUP_RMSE_FLOOR <= tick <= y_max]
+        for row_axes, disease in zip(axes, diseases):
+            for ax, method in zip(row_axes, SUBGROUP_RMSE_METHODS):
+                in_panel = shown[(shown["disease"] == disease) & (shown["method"] == method)]
+                for group in groups:
+                    curve = in_panel[in_panel["group"] == group].sort_values("n_labels")
+                    color, line_style = GROUP_STYLES[group]
+                    ax.plot(
+                        curve["n_labels"], curve["rmse"].where(curve["rmse"] > 0),
+                        color=color, ls=line_style, lw=1.6,
+                    )  # fmt: skip
+                ax.set_yscale("log")
+                ax.set_ylim(SUBGROUP_RMSE_FLOOR, y_max)
+                ax.set_yticks(ticks, [f"{tick:g}" for tick in ticks])
+                ax.yaxis.set_minor_locator(mpl.ticker.NullLocator())
+                ax.set_xlim(0, shown["n_labels"].max())
+                ax.grid(axis="y", color="#e4e3df", lw=0.6)
+                ax.tick_params(length=2)
+                sns.despine(ax=ax)
+            row_axes[0].set_ylabel(f"RMSE, {DISEASE_LABELS[disease]}")
+        for top, bottom, method in zip(axes[0], axes[-1], SUBGROUP_RMSE_METHODS):
+            top.set_title(method_labels[method], loc="left")
+            bottom.set_xlabel("Labels acquired")
+        handles = [
+            Line2D(
+                [], [], color=GROUP_STYLES[group][0], ls=GROUP_STYLES[group][1], lw=1.6,
+                label=group.split("=", 1)[1].capitalize(),
+            )
+            for group in groups
+        ]  # fmt: skip
+        figure.legend(
+            handles=handles, loc="lower center", ncol=len(handles), frameon=False,
+            bbox_to_anchor=(0.5, 0.98), handlelength=2.6,
+        )  # fmt: skip
+        figure.tight_layout()
+    return figure
+
+
 # Surrogate kinds whose runs form the oracle lines: the perfect oracle and the noisy oracles.
 # Runs of the model-noisy oracle in an older suite are not drawn.
 ORACLE_KINDS = ("oracle", "noisy_oracle")

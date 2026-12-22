@@ -1070,6 +1070,40 @@ def subgroup_ratio_summary(
     return summary
 
 
+def subgroup_rmse(curves: pd.DataFrame) -> pd.DataFrame:
+    """RMSE of the risk estimate of every reporting group, per setting, method and budget.
+
+    `curves` come from `suite.subgroup_curves` or `suite.stratified_subgroup_curves`. The
+    squared error is averaged over the repetitions of each model seed, then over the seeds
+    (arithmetic mean, as in `bootstrap_mse`), and the root is taken last. The label rule of
+    `subgroup_ratio_summary` does not apply, since the table shows how large the error of a
+    group with few labels is. A repetition without an estimate (no label in the group) is
+    left out and counted in `n_undefined`. Returns one row per disease, surrogate tier,
+    method, budget and group.
+    """
+    setting = ["disease", "surrogate_tier", "method", "n_labels", "pool_size"]
+    seed_keys = [MODEL_SEED] if MODEL_SEED in curves.columns else []
+    groups = [
+        column.removeprefix("reference_risk ")
+        for column in curves.columns
+        if column.startswith("reference_risk ")
+    ]
+    frames = []
+    for group in groups:
+        squared_error = (curves[f"risk {group}"] - curves[f"reference_risk {group}"]) ** 2
+        errors = curves[[*setting, *seed_keys]].assign(
+            squared_error=squared_error, undefined=squared_error.isna()
+        )
+        per_seed = errors.groupby([*setting, *seed_keys], as_index=False).agg(
+            mse=("squared_error", "mean"), n_undefined=("undefined", "sum")
+        )
+        rows = per_seed.groupby(setting, as_index=False).agg(
+            mse=("mse", "mean"), n_undefined=("n_undefined", "sum")
+        )
+        frames.append(rows.assign(group=group, rmse=np.sqrt(rows["mse"])))
+    return pd.concat(frames, ignore_index=True)[[*setting, "group", "rmse", "n_undefined"]]
+
+
 def with_overall_significance(
     summary: pd.DataFrame, overall_summary: pd.DataFrame, method: str
 ) -> pd.DataFrame:

@@ -326,8 +326,13 @@ def test_report_writes_the_ratio_table_under_the_analysis_directory(legacy_repor
     )
     assert outputs == {
         *(f"{table}.{suffix}" for table in table_names for suffix in ("tex", "csv")),
-        *(f"{figure}.{suffix}" for figure in (*figures, "ase_rmse") for suffix in ("pdf", "png")),
+        *(
+            f"{figure}.{suffix}"
+            for figure in (*figures, "ase_rmse", "subgroup_rmse")
+            for suffix in ("pdf", "png")
+        ),
         "ase_crossover.csv",
+        "subgroup_rmse.csv",
         "friedman.csv",
         "friedman_without_ase.csv",
         "wilcoxon_vs_uniform.csv",
@@ -2292,6 +2297,29 @@ def test_subgroup_summary_over_model_seeds_applies_the_label_rule_to_every_seed(
     female = summary[summary["group"] == "gender=female"]
     assert set(female["n_budgets"]) == {0}
     assert female["geo_mean_ratio"].isna().all()
+
+
+def test_subgroup_rmse_averages_the_mse_over_the_seeds_and_skips_missing_estimates():
+    curves = pd.DataFrame(
+        {
+            "disease": "dr",
+            "surrogate_tier": "expensive",
+            "method": "UniformSampleMean",
+            "n_labels": 200,
+            "pool_size": 1000,
+            statistics.MODEL_SEED: [7, 7, 9, 9],
+            # The first model has one repetition without a label from the group.
+            "risk race=asian": [0.6, np.nan, 0.8, 0.2],
+            "reference_risk race=asian": 0.5,
+        }
+    )
+
+    rmse = statistics.subgroup_rmse(curves)
+
+    assert len(rmse) == 1
+    # Per-seed MSEs of 0.01 and 0.09, so each model counts equally.
+    assert rmse["rmse"].item() == pytest.approx(np.sqrt(0.05))
+    assert rmse["n_undefined"].item() == 1
 
 
 def test_rank_tests_over_model_seeds_rank_and_pair_the_seeds_not_their_repetitions():
