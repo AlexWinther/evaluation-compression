@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from active_testing_benchmark.reporting.labels import DISEASE_LABELS, METHOD_LABELS, TIER_LABELS
@@ -342,20 +343,26 @@ def allocation_table_latex(allocation: pd.DataFrame) -> str:
 # (`active_testing.diagnostics.surrogate_diagnostics`). Every variance diagnostic is shown as a
 # predicted variance ratio, the inverse of the variance gain the benchmark records.
 DIAGNOSTIC_LABELS = {
-    "kossen_score_spearman": "Kossen score Spearman correlation",
-    "kossen_error_auc": "Kossen score error AUC",
-    "kossen_predicted_variance_ratio": "Kossen predicted variance ratio",
+    "kossen_score_spearman": "Spearman correlation of expected and true loss",
+    "kossen_error_auc": "AUC of expected loss for misclassified images",
+    "kossen_predicted_variance_ratio": "Predicted variance ratio, Kossen",
     "ase_relative_bias": "ASE relative bias",
-    "ppat_predicted_variance_ratio": "PPAT predicted variance ratio",
-    "ppat_proxy_correlation": "PPAT proxy correlation",
-    "target_predicted_variance_ratio": (
-        "Model under test as own surrogate predicted variance ratio"
-    ),
+    "ppat_predicted_variance_ratio": "Predicted variance ratio, PPAT",
+    "ppat_proxy_correlation": "Pearson correlation of proxy and true loss",
+    "target_predicted_variance_ratio": "Predicted variance ratio, model under test as surrogate",
     "confidence_oracle_predicted_variance_ratio": (
-        "Best confidence-only proposal predicted variance ratio"
+        "Predicted variance ratio, best confidence-only proposal"
     ),
-    "oracle_predicted_variance_ratio": "Perfect oracle predicted variance ratio",
+    "oracle_predicted_variance_ratio": "Predicted variance ratio, optimal proposal",
 }
+
+
+# The reference proposals. They do not depend on the surrogate, so each has one value per disease.
+REFERENCE_DIAGNOSTICS = (
+    "target_predicted_variance_ratio",
+    "confidence_oracle_predicted_variance_ratio",
+    "oracle_predicted_variance_ratio",
+)
 
 
 def diagnostics_table_csv(diagnostics: pd.DataFrame) -> pd.DataFrame:
@@ -401,12 +408,27 @@ def diagnostics_table_latex(frame: pd.DataFrame) -> str:
     """Diagnostics (rows) by disease and surrogate tier (columns) as a booktabs tabular.
 
     `frame` is the output of `diagnostics_table_csv`. The columns are those of the ratio
-    table.
+    table. A reference proposal (`REFERENCE_DIAGNOSTICS`) has one value that spans both tier
+    columns of a disease.
     """
     diseases = [disease for disease in DISEASE_LABELS if disease in set(frame["disease"])]
     values = frame.set_index(["diagnostic", "disease", "surrogate_tier"])["value"]
     lines = [*_table_header(diseases, ("Diagnostic",)), r"\midrule"]
     for diagnostic, label in DIAGNOSTIC_LABELS.items():
+        if diagnostic == REFERENCE_DIAGNOSTICS[0]:
+            lines.append(r"\midrule")
+        if diagnostic in REFERENCE_DIAGNOSTICS:
+            entries = []
+            for disease in diseases:
+                first, *others = [
+                    values.get((diagnostic, disease, tier), np.nan) for tier in TIERS
+                ]
+                if not np.allclose(first, others, equal_nan=True):
+                    raise ValueError(f"{diagnostic} differs between the surrogates of {disease}.")
+                text = _diagnostic_text(diagnostic, first)
+                entries.append(rf"\multicolumn{{{len(TIERS)}}}{{c}}{{{text}}}")
+            lines.append(label + " & " + " & ".join(entries) + r" \\")
+            continue
         entries = [
             _diagnostic_text(diagnostic, values.get((diagnostic, disease, tier)))
             for disease in diseases

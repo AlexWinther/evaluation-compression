@@ -1446,14 +1446,16 @@ def test_diagnostics_table_shows_the_four_real_settings_with_predicted_variance_
     assert not frame["diagnostic"].str.contains("gain").any()
     assert "gain" not in latex.lower()
     rows = {line.split(" & ")[0]: line for line in latex.splitlines() if " & " in line}
-    assert rows["Kossen predicted variance ratio"].endswith(" & ".join(["1.11"] * 4) + r" \\")
-    assert rows["Perfect oracle predicted variance ratio"].count("0.017") == 4
+    assert rows["Predicted variance ratio, Kossen"].endswith(" & ".join(["1.11"] * 4) + r" \\")
+    assert rows["Predicted variance ratio, optimal proposal"].count("0.017") == 2
     # PPAT has its own predicted variance ratio, on the same scale as Kossen's.
-    assert rows["PPAT predicted variance ratio"].endswith(" & ".join(["0.80"] * 4) + r" \\")
+    assert rows["Predicted variance ratio, PPAT"].endswith(" & ".join(["0.80"] * 4) + r" \\")
     assert rows["ASE relative bias"].count(r"+20\%") == 4
-    assert rows["Kossen score Spearman correlation"].count("$-$0.08") == 4
+    assert rows["Spearman correlation of expected and true loss"].count("$-$0.08") == 4
     # Glaucoma with the forest has no error AUC, shown as a dash.
-    assert rows["Kossen score error AUC"].endswith(r"0.78 & 0.83 & -- & 0.65 \\")
+    assert rows["AUC of expected loss for misclassified images"].endswith(
+        r"0.78 & 0.83 & -- & 0.65 \\"
+    )
     diagnostic_rows = [line for line in latex.splitlines() if line.endswith(r"\\")][2:]
     assert len(diagnostic_rows) == 9
 
