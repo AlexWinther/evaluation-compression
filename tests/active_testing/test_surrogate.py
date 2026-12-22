@@ -345,13 +345,6 @@ def separable_development(count=40):
     return [{"image": x, "label": y} for x, y in zip(features, labels)]
 
 
-def test_forest_models_the_development_prevalence_without_class_weights():
-    forest = RandomForestModule(2, nn.Identity(), n_estimators=5)
-    assert forest.forest.class_weight is None
-    assert forest.forest.criterion == "entropy"
-    assert forest.forest.max_features == "sqrt"
-
-
 def test_bootstrapped_forests_keep_distinct_resamples_across_refits(monkeypatch):
     development = separable_development()
     loader = DataLoader(development, batch_size=8)

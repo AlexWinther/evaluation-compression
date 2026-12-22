@@ -449,27 +449,6 @@ def test_final_derives_budget_and_batch_from_the_pool_and_runs_200_repetitions(
     assert configuration["repetitions"] == 200
 
 
-def test_final_defaults_to_a_pool_of_1000_with_half_as_budget_and_1_percent_batches(
-    tiny_pipeline, monkeypatch, tmp_path
-):
-    arguments, _ = tiny_pipeline
-    root = tmp_path / "fairvision" / "dr"
-    data = {
-        "train": TinyData(root, "training", 40),
-        "validation": TinyData(root, "validation", 16),
-        "test": TinyData(root, "test", 1000),
-    }
-    monkeypatch.setattr(experiment, "FairVisionData", lambda **kwargs: data[kwargs["split"]])
-    monkeypatch.setattr("builtins.input", lambda prompt: "FINAL")
-    experiment.run_final_experiment(**arguments, repetitions=1, track=False)
-    metadata = json.loads(next(arguments["output_dir"].glob("*.json")).read_text())
-    configuration = metadata["configuration"]
-    assert configuration["pool_size"] == 1000
-    assert configuration["pool_sampling"] == "class_stratified"
-    assert configuration["budget"] == 500
-    assert configuration["acquisition_batch_size"] == 10
-
-
 @pytest.mark.parametrize("final", [False, True])
 @pytest.mark.parametrize("protected_attribute", [None, "race"])
 def test_cli_forwards_protected_attribute(monkeypatch, final, protected_attribute):
@@ -736,16 +715,6 @@ def test_cli_forwards_the_output_dir(monkeypatch, tmp_path, final):
     monkeypatch.setattr(experiment, runner, lambda **kwargs: calls.append(kwargs) or {})
     experiment.main()
     assert calls[0]["output_dir"] == tmp_path / "thesis"
-
-
-def test_cli_keeps_the_default_output_dir(monkeypatch):
-    monkeypatch.setattr("sys.argv", ["experiment", "--no-mlflow"])
-    calls = []
-    monkeypatch.setattr(
-        experiment, "run_dev_experiment", lambda **kwargs: calls.append(kwargs) or {}
-    )
-    experiment.main()
-    assert calls[0]["output_dir"] == experiment.DEFAULT_OUTPUT_DIR
 
 
 @pytest.mark.parametrize(

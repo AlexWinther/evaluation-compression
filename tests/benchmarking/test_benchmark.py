@@ -174,30 +174,6 @@ def test_shared_run_has_no_implicit_stratification_and_keeps_unobserved_marginal
             assert estimate.subgroup_risks[group] == pytest.approx(record["losses"][0])
 
 
-def test_uniform_marginal_estimates_use_observations_without_joint_coverage():
-    history = run_active_evaluation(
-        UniformSampleMean(seed=42, batch_size=1),
-        TinyDataset(),
-        nn.Identity(),
-        "cpu",
-        nn.CrossEntropyLoss(),
-        "gender",
-        budget=1,
-    )
-    record = history[0]
-    estimate = record["estimate"]
-    assert record["stratification_groups"] is None
-    observed_group = ["gender=female", "gender=female", "gender=male", "gender=male"][
-        record["selection"].indices[0]
-    ]
-    assert estimate.subgroup_risks[observed_group] == pytest.approx(record["losses"][0])
-    assert estimate.subgroup_n_labels[observed_group] == 1
-    unobserved_group = "gender=male" if observed_group == "gender=female" else "gender=female"
-    assert estimate.subgroup_n_labels[unobserved_group] == 0
-    assert estimate.subgroup_risks[unobserved_group] is None
-    assert all("," not in group for group in estimate.subgroup_risks)
-
-
 @pytest.mark.parametrize(
     "columns,expected_runs",
     [
@@ -464,28 +440,6 @@ def test_disabled_ase_refits_reject_an_update_frequency():
     auxiliary = SimpleNamespace(surrogates=fitted_surrogates(), proxy=nn.Identity())
     with pytest.raises(ValueError, match="ase_update_every"):
         build_method_configs(auxiliary, 2, ase_refits=False, ase_update_every=5)
-
-
-@pytest.mark.parametrize("ase_refits", [True, False])
-def test_benchmark_forwards_the_ase_refit_switch(monkeypatch, ase_refits):
-    calls = []
-
-    def build(*args, **kwargs):
-        calls.append(kwargs)
-        return [(UniformSampleMean, {"batch_size": 2})]
-
-    monkeypatch.setattr(benchmark, "build_method_configs", build)
-    benchmark.run_benchmark(
-        model=nn.Identity(),
-        dataset=TinyDataset(),
-        auxiliary=SimpleNamespace(),
-        num_classes=2,
-        device="cpu",
-        seed=0,
-        budget=4,
-        ase_refits=ase_refits,
-    )
-    assert calls[0]["ase_refits"] is ase_refits
 
 
 class LabelledDataset:

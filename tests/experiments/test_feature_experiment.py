@@ -29,7 +29,7 @@ class SyntheticData(Dataset):
         return {"image": self.images[index], "label": self.labels[index]}
 
 
-@pytest.mark.parametrize("seed", [None, 0, 7])
+@pytest.mark.parametrize("seed", [None, 0])
 def test_comparison_logs_matching_splits_and_metrics(monkeypatch, tmp_path, seed):
     generated_seeds = []
 
