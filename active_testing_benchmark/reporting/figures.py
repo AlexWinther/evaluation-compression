@@ -722,9 +722,9 @@ def diagnostics_scatter_plot(
     panel each. A point is one model seed in one disease (colour) and surrogate tier (hollow
     for the cheap tier, filled for the expensive one), with the 95% interval of its own MSE
     ratio as a thin bar. Each disease has its own least-squares line, solid within the range of
-    its points and dotted beyond that range. The extension is an extrapolation, drawn only
-    so that the slope stays visible where the points of a disease lie close together. Each
-    panel states, per disease, the correlation of the log MSE ratio with the diagnostic and
+    its points and dotted from there to the edges of the panel. The extension is an
+    extrapolation, drawn only so that the slope stays visible where the points of a disease
+    lie close together. Each panel states, per disease, the correlation of the log MSE ratio with the diagnostic and
     its 95% bootstrap interval over model seeds. The interval carries the uncertainty of the
     fit, so the band of the line in `bands` is not drawn, which keeps the panel readable. A
     panel with an identity line marks with dashes where the measured ratio equals the
@@ -745,21 +745,22 @@ def diagnostics_scatter_plot(
                     (1, 1), (1.1, 1.1), color=NEUTRAL_COLOR, ls=IDENTITY_LINE_STYLE, lw=0.8,
                     zorder=1,
                 )  # fmt: skip
-            # The points that set the limits of the panel, and the range of its own points.
+            # The points that set the limits of the panel.
             in_limits = in_shared_panels if panel.shared_axes else in_panel
             x_lower, x_upper = in_limits["value"].min(), in_limits["value"].max()
-            fit_lower, fit_upper = in_panel["value"].min(), in_panel["value"].max()
             if panel.log_x:
                 x_lower, x_upper = x_lower / 1.03, x_upper * 1.03
-                fit_lower, fit_upper = fit_lower / 1.03, fit_upper * 1.03
+            else:
+                margin = 0.05 * (x_upper - x_lower)
+                x_lower, x_upper = x_lower - margin, x_upper + margin
             panel_fits = fits[fits["method"] == panel.method].set_index("disease")
             for row, disease in enumerate(d for d in diseases if d in panel_fits.index):
                 color = DISEASE_COLORS[disease]
                 fit = panel_fits.loc[disease]
                 band = bands[(bands["method"] == panel.method) & (bands["disease"] == disease)]
-                # The fitted line a little beyond the panel's own points, dotted where it
-                # leaves the points of its disease.
-                extent = np.array([fit_lower, fit_upper])
+                # The fitted line across the whole panel, dotted where it leaves the points
+                # of its disease.
+                extent = np.array([x_lower, x_upper])
                 fitted_extent = np.log(extent) if panel.log_x else extent
                 ax.plot(
                     extent, np.exp(fit["slope"] * fitted_extent + fit["intercept"]),
@@ -791,8 +792,8 @@ def diagnostics_scatter_plot(
                 set_ratio_ticks(ax.yaxis, lower, upper)
             if panel.log_x:
                 ax.set_xscale("log")
-                ax.set_xlim(x_lower, x_upper)
                 _ticks_within(ax.xaxis, DIAGNOSTIC_LOG_TICKS, x_lower, x_upper)
+            ax.set_xlim(x_lower, x_upper)
             ax.minorticks_off()
             ax.set_title(METHOD_LABELS[panel.method], loc="left")
             ax.set_xlabel(panel.axis_label)
