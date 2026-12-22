@@ -84,6 +84,10 @@ METRICS = (
     "max_lure_weight_at_share",
     *AGREEMENT_METRICS,
 )
+# The metrics that are averaged geometrically over the pools and the seeds, like the MSE ratios,
+# since each pool has its own denominator. The other metrics "over uniform" divide by the same
+# share in every pool, so they are rescaled shares and keep the arithmetic mean.
+GEOMETRIC_METRICS = ("top_variance_part_over_uniform",)
 # Images where the two class losses of the model under test differ by less than this are left
 # out of `ensemble_probabilities`, since the recovery divides by that difference.
 MIN_LOSS_GAP = 1e-6
@@ -317,7 +321,8 @@ def mechanism_metrics(
       `per_image`, the per-image loss table of this model seed, and are missing without it.
       Like the surrogate metrics, they do not depend on the method.
 
-    The first five are means over the pools (repetitions) and `top_labeled_at_share` is a
+    The first five are means over the pools (repetitions), geometric for the
+    `GEOMETRIC_METRICS`, and `top_labeled_at_share` is a
     mean over every replayed trajectory. `max_lure_weight_at_share` is the median over the
     trajectories, the typical largest weight, since a single draw with a small probability
     makes the mean depend on one trajectory. The two at-share metrics are missing when the
@@ -383,7 +388,9 @@ def mechanism_metrics(
         n_labels = np.round(labeled_share * pool_size)
         values = {
             "top_proposal_over_uniform": per_pool[short_name].mean(),
-            "top_variance_part_over_uniform": per_pool[f"{short_name}_variance_part"].mean(),
+            "top_variance_part_over_uniform": np.exp(
+                np.log(per_pool[f"{short_name}_variance_part"]).mean()
+            ),
             "loss_proportional_over_uniform": per_pool["loss_proportional_over_uniform"].mean(),
             "top_surrogate_expected_loss": per_pool["top_surrogate_expected_loss"].mean(),
             "top_true_loss": per_pool["top_true_loss"].mean(),
@@ -401,7 +408,8 @@ def mechanism_summary(per_seed: pd.DataFrame) -> pd.DataFrame:
 
     `per_seed` stacks `mechanism_metrics` of every model seed and disease, with the columns
     `disease` and `MODEL_SEED`. Returns one row per disease, method and metric with `mean`,
-    `seed_min`, `seed_max` and `n_seeds`, in the order of `METRICS`.
+    `seed_min`, `seed_max` and `n_seeds`, in the order of `METRICS`. The mean is geometric for
+    the `GEOMETRIC_METRICS`.
     """
     order = {name: position for position, name in enumerate(METRICS)}
     summary = (
@@ -409,6 +417,15 @@ def mechanism_summary(per_seed: pd.DataFrame) -> pd.DataFrame:
         .agg(mean="mean", seed_min="min", seed_max="max", n_seeds="count")
         .reset_index()
     )
+    geometric = per_seed[per_seed["metric"].isin(GEOMETRIC_METRICS)]
+    log_means = (
+        np.log(geometric["value"])
+        .groupby([geometric[key] for key in ("disease", "method", "metric")])
+        .mean()
+    )
+    is_geometric = summary["metric"].isin(GEOMETRIC_METRICS)
+    # Both are sorted by disease, method and metric.
+    summary.loc[is_geometric, "mean"] = np.exp(log_means.to_numpy())
     return summary.sort_values(
         ["disease", "method", "metric"],
         key=lambda column: column.map(order) if column.name == "metric" else column,

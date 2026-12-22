@@ -2904,6 +2904,29 @@ def test_replay_metrics_are_reported_as_mean_and_range_over_the_model_seeds(tmp_
     assert expected["n_seeds"] == 2
 
 
+def test_replay_summary_averages_ratios_geometrically_and_shares_arithmetically():
+    metrics = ("top_proposal_over_uniform", "top_variance_part_over_uniform")
+    per_seed = pd.DataFrame(
+        [
+            {
+                "disease": "dr",
+                "method": "KossenActiveTesting",
+                "metric": metric,
+                "value": value,
+                statistics.MODEL_SEED: seed,
+            }
+            for metric in metrics
+            for seed, value in ((11, 0.5), (22, 2.0))
+        ]
+    )
+
+    mean = replay_mechanism.mechanism_summary(per_seed).set_index("metric")["mean"]
+
+    # A ratio of one half and a ratio of two cancel out.
+    assert mean["top_variance_part_over_uniform"] == pytest.approx(1.0)
+    assert mean["top_proposal_over_uniform"] == pytest.approx(1.25)
+
+
 def synthetic_ensemble_replay(true_class_probability_on_top):
     """The pools of `synthetic_replay` with per-image losses and a known deep ensemble.
 
