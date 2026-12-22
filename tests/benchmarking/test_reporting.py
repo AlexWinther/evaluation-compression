@@ -1359,7 +1359,8 @@ def test_subgroup_ratio_table_lists_the_groups_by_attribute_without_the_overall_
 
     lines = tables.subgroup_ratio_table_latex(summary).splitlines()
 
-    better_text, worse_text = r"\textbf{0.20 [0.10, 0.30]}", r"3.00 [2.00, 4.00]$^{\dagger}$"
+    better_text = r"\textbf{0.20 [0.10, 0.30]}"
+    worse_text = r"3.00 [2.00, 4.00]$^{\boldsymbol{\dagger}}$"
     assert lines[lines.index(r"\midrule") :] == [
         r"\midrule",
         rf"Gender & Female & {worse_text} & {worse_text} \\",

@@ -43,7 +43,7 @@ def table_cells(summary: pd.DataFrame, alpha: float = ALPHA) -> pd.DataFrame:
 def _latex_cell(row: pd.Series) -> str:
     if row["direction"] == "better":
         return rf"\textbf{{{row['text']}}}"
-    return row["text"] + (r"$^{\dagger}$" if row["direction"] == "worse" else "")
+    return row["text"] + (r"$^{\boldsymbol{\dagger}}$" if row["direction"] == "worse" else "")
 
 
 # Surrogate tiers in column order.
